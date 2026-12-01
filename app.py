@@ -126,6 +126,20 @@ def field(data, key, maximum=150, required=True):
     return value
 
 
+def drive_url(data):
+    value = field(data, "drive_url", 2048, False)
+    if not value:
+        return ""
+    message = "Enter an HTTPS link from Google Drive or Google Docs."
+    require(not re.search(r"[\s\x00-\x1f\x7f\\]", value), message)
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        raise Problem(400, message) from None
+    require(url.scheme == "https" and url.netloc.lower() in {"drive.google.com", "docs.google.com"}, message)
+    return value
+
+
 def calendar_date(data, key):
     value = field(data, key, 10)
     try:
@@ -183,6 +197,8 @@ def apply(state, action, data, email, role):
     if action in {"register", "update"}:
         props = {"name": field(data, "name"), "date": calendar_date(data, "date"), "batch": field(data, "batch"),
                  "rack": field(data, "rack", 40, False)}
+        if "drive_url" in data:
+            props["drive_url"] = drive_url(data)
         if action == "register":
             ident = f"IQAC-{state['next']:03}"
             state["next"] += 1

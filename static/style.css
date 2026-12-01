@@ -13,6 +13,8 @@ nav [aria-current=page]{background:var(--blue-soft);color:var(--primary)}
 h1,h2,h3,p{margin:0 0 12px}h1{font-size:clamp(26px,4vw,37px);letter-spacing:-.045em}h2{font-size:23px;letter-spacing:-.025em}h3{font-size:16px}p,.muted,small{color:var(--muted)}
 button,input,select,textarea{font:inherit}button,input,select,textarea{border:1px solid var(--line);border-radius:9px;padding:9px 12px;background:white;color:inherit;min-height:42px}
 button{cursor:pointer;font-weight:650}button:hover{border-color:#86a998}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #82b69e;outline-offset:2px}
+.drive-link{display:inline-flex;align-items:center;min-height:42px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;color:var(--primary);background:white;font-weight:650;text-decoration:none}
+.drive-link:hover{border-color:var(--primary)}
 .primary{background:var(--primary);color:white;border-color:var(--primary)}button:disabled{opacity:.55;cursor:wait}
 .panel,.stat,.request{background:white;border:1px solid var(--line);border-radius:15px;padding:18px;margin-bottom:14px}
 .title-row,.row{display:flex;justify-content:space-between;align-items:center;gap:12px}.filters{margin:20px 0 12px}.filters input[type=search]{flex:1;min-width:200px}

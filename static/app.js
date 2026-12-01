@@ -283,7 +283,8 @@ function details(file) {
   openDialog(file.name,`<p>${format(file.date)} · ${escapeHTML(file.batch)} · <span class="code">${file.id}</span></p>
     <p>${escapeHTML(locationText(file))} · ${pill(file.availability)} ${status(file)}</p>
     <div class="actions">${admin() ? '<button class="primary" id="edit">Update programme</button><button id="print-file">Print label</button>' :
-      '<button id="update-request">Request an update</button><button class="primary" id="physical-request">Request physical file</button>'}</div>
+      '<button id="update-request">Request an update</button><button class="primary" id="physical-request">Request physical file</button>'}
+      ${file.drive_url ? `<a class="drive-link" href="${escapeHTML(file.drive_url)}" target="_blank" rel="noopener noreferrer">Open Google Drive</a>` : ""}</div>
     <div>${file.docs.map(doc => `<div class="doc"><strong>${escapeHTML(doc.name)}</strong> ${doc.mandatory ? "" : '<small>Optional</small>'}
       <br><small>Hard copy: ${doc.hard ? "Filed" : "Missing"} · Soft copy: ${doc.soft ? "Saved" : "Missing"}</small></div>`).join("")}</div>`);
   if (admin()) {
@@ -309,6 +310,7 @@ function programmeForm(file) {
     ${field("Programme name","name",file?.name)}
     <div class="fields">${field("Programme date","date",file?.date ?? today(),"date")}${field("Batch","batch",file?.batch)}</div>
     ${field("Rack","rack",file?.rack,"text",false)}
+    ${field("Google Drive link (optional)","drive_url",file?.drive_url,"url",false)}
     ${editing ? '<h3>Documentation checklist</h3><div id="docs"></div><button id="add-doc" type="button">+ Additional document</button>' : ""}
     <div class="error" role="alert"></div><button type="submit" class="primary">${editing ? "Save changes" : "Register programme"}</button>
   </form>`);
