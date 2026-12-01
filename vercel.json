@@ -1,0 +1,8 @@
+{
+  "framework": "flask",
+  "functions": {
+    "index.py": {
+      "includeFiles": "static/**"
+    }
+  }
+}

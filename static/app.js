@@ -313,5 +313,5 @@ function downloadReport(files,start) {
 }
 api("state").then(data => {state = data; render();}).catch(error => {
   if (error.status === 401) login();
-  else main.textContent = "The register could not be loaded. Refresh to retry.";
+  else main.textContent = error.status === 503 ? error.message : "The register could not be loaded. Refresh to retry.";
 });

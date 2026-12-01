@@ -24,13 +24,58 @@ TRANSITIONS = {
 SESSION_AGE = 12 * 60 * 60
 
 
+class PostgresConnection:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, sql, args=()):
+        return self.connection.execute(sql.replace("?", "%s"), args)
+
+    def __enter__(self):
+        self.connection.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.connection.__exit__(*exc)
+
+    def close(self):
+        self.connection.close()
+
+
 def connect():
+    url = os.getenv("DATABASE_URL")
+    if url:
+        import psycopg
+
+        connection = psycopg.connect(url, connect_timeout=10)
+        try:
+            # Serialize schema initialization across concurrent function instances.
+            connection.execute("SELECT pg_advisory_xact_lock(1430876484)")
+            setup_tables(connection, "BYTEA")
+            connection.commit()
+        except BaseException:
+            connection.close()
+            raise
+        return PostgresConnection(connection)
+
     DB.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB, timeout=10)
-    db.execute("CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, role TEXT, salt BLOB, password BLOB)")
-    db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, email TEXT, expires INTEGER)")
-    db.execute("CREATE TABLE IF NOT EXISTS register (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+    setup_tables(db, "BLOB")
     return db
+
+
+def setup_tables(db, binary_type):
+    db.execute(f"CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, role TEXT, "
+               f"salt {binary_type}, password {binary_type})")
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, email TEXT, expires BIGINT)")
+    db.execute("CREATE TABLE IF NOT EXISTS register (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+
+
+def lock_register(db):
+    if isinstance(db, PostgresConnection):
+        db.execute("SELECT pg_advisory_xact_lock(1430876485)")
+    else:
+        db.execute("BEGIN IMMEDIATE")
 
 
 def password_digest(password, salt):
@@ -202,7 +247,7 @@ def api(env, path, method):
         if path == "/api/state" and method == "GET":
             return public_state(read_state(db), email, role), None
         if path == "/api/action" and method == "POST":
-            db.execute("BEGIN IMMEDIATE")
+            lock_register(db)
             state = read_state(db)
             apply(state, data.get("action"), data, email, role)
             write_state(db, state)
@@ -241,7 +286,7 @@ def import_legacy(path):
     records = json.loads(Path(path).read_text())
     require(isinstance(records, list), "Expected a legacy programme list.")
     with closing(connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        lock_register(db)
         state = read_state(db)
         require(not state["files"], "Import requires an empty register.")
         for entry in records:
