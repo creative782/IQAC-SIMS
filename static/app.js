@@ -44,7 +44,7 @@ async function api(path, data) {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
   });
   const payload = await response.json();
-  if (!response.ok) throw Object.assign(new Error(payload.error), {status:response.status});
+  if (!response.ok) throw Object.assign(new Error(payload.error), {status:response.status,code:payload.code});
   return payload;
 }
 function notice(message) {
@@ -367,8 +367,16 @@ function programmeForm(file) {
         mandatory:index < 5 || checked("mandatory"),hard:checked("hard"),soft:checked("soft")};
     }) : undefined;
     delete data["doc-name"];
-    await change({...data,action:editing ? "update" : "register",id:file?.id,version:file?.version,docs},
-      editing ? "Programme updated." : "Programme registered.");
+    const record = {...data,action:editing ? "update" : "register",id:file?.id,version:file?.version,docs};
+    const message = editing ? "Programme updated." : "Programme registered.";
+    try {
+      await change(record,message);
+    } catch (error) {
+      if (error.code !== "duplicate_programme") throw error;
+      if (window.confirm(error.message + " Save this programme anyway?")) {
+        await change({...record,allow_duplicate:true},message);
+      }
+    }
   });
 }
 function requestForm(file,kind) {

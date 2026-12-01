@@ -2,7 +2,14 @@
   "framework": "flask",
   "functions": {
     "index.py": {
-      "includeFiles": "static/**"
+      "includeFiles": "static/**",
+      "maxDuration": 120
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/loan-reminders",
+      "schedule": "30 3 * * *"
+    }
+  ]
 }

@@ -8,11 +8,13 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from getpass import getpass
 from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from wsgiref.simple_server import make_server
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +28,7 @@ TRANSITIONS = {
 SESSION_AGE = 12 * 60 * 60
 REMEMBER_AGE = 30 * 24 * 60 * 60
 PASSKEY_WINDOW = 300
+INDIA_TIME = timezone(timedelta(hours=5, minutes=30))
 
 
 class PostgresConnection:
@@ -91,6 +94,9 @@ def setup_tables(db, binary_type):
     db.execute("CREATE TABLE IF NOT EXISTS account_events (email TEXT NOT NULL, actor TEXT NOT NULL, "
                "event TEXT NOT NULL, occurred BIGINT NOT NULL)")
 
+    db.execute("CREATE TABLE IF NOT EXISTS sent_loan_reminders (loan_id TEXT NOT NULL, due TEXT NOT NULL, "
+               "sent_at BIGINT NOT NULL, PRIMARY KEY(loan_id,due))")
+
 
 def lock_register(db):
     if isinstance(db, PostgresConnection):
@@ -108,9 +114,10 @@ def token_digest(token):
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         self.status = status
         self.message = message
+        self.code = code
 
 
 def require(condition, message, status=400):
@@ -196,6 +203,21 @@ def public_state(state, email, role):
                          for r in requests if role == "admin" or r["by"] == email]}
 
 
+def programme_key(programme):
+    return tuple(" ".join(programme[key].split()).casefold() for key in ("name", "date", "batch"))
+
+
+def check_duplicate(files, props, current, confirmed):
+    key = programme_key(props)
+    if confirmed is True or (current and programme_key(current) == key):
+        return
+    match = next((item for item in files if item is not current and not item.get("deleted_at")
+                  and programme_key(item) == key), None)
+    if match:
+        raise Problem(409, f"A programme with this name, date, and batch already exists ({match['id']}).",
+                      "duplicate_programme")
+
+
 def apply(state, action, data, email, role):
     files, requests = state["files"], state["requests"]
     require(role == ("faculty" if action == "request" else "admin"), "Your role cannot perform this action.", 403)
@@ -206,6 +228,7 @@ def apply(state, action, data, email, role):
         if "drive_url" in data:
             props["drive_url"] = drive_url(data)
         if action == "register":
+            check_duplicate(files, props, None, data.get("allow_duplicate"))
             ident = f"IQAC-{state['next']:03}"
             state["next"] += 1
             files.append({"id": ident, **props, "version": 1,
@@ -215,6 +238,7 @@ def apply(state, action, data, email, role):
             item = find(files, data.get("id"))
             require(not item.get("deleted_at"), "Restore this file before updating it.", 409)
             require(data.get("version") == item["version"], "This file has changed. Reopen it and try again.", 409)
+            check_duplicate(files, props, item, data.get("allow_duplicate"))
             docs = data.get("docs")
             require(isinstance(docs, list) and len(CORE) <= len(docs) <= 60, "Invalid checklist.")
             item.update(props, version=item["version"] + 1,
@@ -510,7 +534,63 @@ def manage_account(db, actor, data, now, digest):
     return payload
 
 
+def send_loan_reminder(loan, programme, sender, api_key):
+    due_date = date.fromisoformat(loan["due"])
+    origin, _ = passkey_origin()
+    content = {
+        "from": sender,
+        "to": [loan["by"]],
+        "subject": f"IQAC SIMS return reminder • {programme['id']}",
+        "text": (f"The physical file for {programme['name']} ({programme['id']}) is due back "
+                 f"on {due_date.strftime('%d %b %Y')}. Please return it to IQAC by that date.\n\n"
+                 f"View your requests at {origin}.")
+    }
+    request = Request("https://api.resend.com/emails", data=json.dumps(content).encode(), headers={
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "IQAC-SIMS/1.0",
+        "Idempotency-Key": f"iqac-return/{loan['id']}/{loan['due']}"
+    }, method="POST")
+    with urlopen(request, timeout=8) as response:
+        if not json.load(response).get("id"):
+            raise ValueError("Email provider returned no message ID.")
+
+
+def loan_reminders(env):
+    secret = os.getenv("CRON_SECRET", "")
+    authorization = env.get("HTTP_AUTHORIZATION", "")
+    require(secret and hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()),
+            "Unauthorized.", 401)
+    api_key, sender = os.getenv("RESEND_API_KEY"), os.getenv("IQAC_REMINDER_FROM")
+    require(api_key and sender, "Reminder email is not configured.", 503)
+    due = (datetime.now(INDIA_TIME).date() + timedelta(days=1)).isoformat()
+    with closing(connect()) as db, db:
+        state = read_state(db)
+        programmes = {p["id"]: p for p in state["files"] if not p.get("deleted_at")}
+        sent = {row[0] for row in db.execute("SELECT loan_id FROM sent_loan_reminders WHERE due=?", (due,)).fetchall()}
+    candidates = [loan for loan in state["requests"] if loan["kind"] == "physical" and loan["status"] == "checked out"
+                  and loan.get("due") == due and loan["file"] in programmes and loan["id"] not in sent]
+    success = failures = 0
+    for loan in candidates:
+        try:
+            send_loan_reminder(loan, programmes[loan["file"]], sender, api_key)
+        except (URLError, TimeoutError, ValueError):
+            failures += 1
+        else:
+            with closing(connect()) as db, db:
+                db.execute("INSERT INTO sent_loan_reminders VALUES(?,?,?) ON CONFLICT(loan_id,due) DO NOTHING",
+                           (loan["id"], due, int(time.time())))
+            success += 1
+        if len(candidates) > 1:
+            time.sleep(0.55)
+    require(not failures, f"Reminder run sent {success} email(s); {failures} failed. "
+                          "Retry the same day after checking the email provider.", 502)
+    return {"sent": success, "due": due}
+
+
 def api(env, path, method):
+    if path == "/api/cron/loan-reminders" and method == "GET":
+        return loan_reminders(env), None
     secure = os.getenv("IQAC_SECURE_COOKIE") == "1" or env["wsgi.url_scheme"] == "https"
     token = SimpleCookie(env.get("HTTP_COOKIE", "")).get("iqac_session")
     digest = token_digest(token.value) if token else ""
@@ -634,7 +714,11 @@ def application(env, start_response):
             body = (ROOT / "static" / filename).read_bytes()
             kind = mime if mime.startswith("image/") else mime + "; charset=utf-8"
     except Problem as error:
-        status, body = error.status, json.dumps({"error": error.message}).encode()
+        status = error.status
+        payload = {"error": error.message}
+        if error.code:
+            payload["code"] = error.code
+        body = json.dumps(payload).encode()
     from http import HTTPStatus
     headers = [("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),

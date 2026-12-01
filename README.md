@@ -47,3 +47,15 @@ For a new database, create the first admin with the terminal `add-user admin` co
 
 
 When `DATABASE_URL` is set, all records and sessions use PostgreSQL. Local operation without that variable continues to use SQLite. You can use the legacy JSON import command with `DATABASE_URL` set to import v0.2 data into a new empty hosted register.
+
+## Return reminder emails
+
+The production Vercel cron is scheduled daily for 9:00 AM India time. It emails borrowers once when an active physical checkout is due the following day. Returned files and reservations are excluded.
+
+Add these Vercel **Production** environment variables and redeploy:
+
+- `CRON_SECRET`: a random secret to authenticate the scheduled request.
+- `RESEND_API_KEY`: a sending key from your Resend account.
+- `IQAC_REMINDER_FROM`: a sender address on your verified Resend domain, for example `IQAC SIMS <iqac@example.edu>`.
+
+Check the production cron logs after the first scheduled run. A 503 means sending configuration is missing. A 502 indicates one or more provider errors. If needed, rerun the job on the same day. The delivery log and per-loan idempotency key protect successful reminders from repeats.
