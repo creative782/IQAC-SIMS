@@ -182,8 +182,7 @@ def apply(state, action, data, email, role):
     now = int(time.time())
     if action in {"register", "update"}:
         props = {"name": field(data, "name"), "date": calendar_date(data, "date"), "batch": field(data, "batch"),
-                 "rack": field(data, "rack", 40, False), "row": field(data, "row", 40, False)}
-        require(bool(props["rack"]) == bool(props["row"]), "Enter both rack and row, or leave both empty.")
+                 "rack": field(data, "rack", 40, False)}
         if action == "register":
             ident = f"IQAC-{state['next']:03}"
             state["next"] += 1
