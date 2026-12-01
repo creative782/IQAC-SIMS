@@ -13,6 +13,21 @@ const missing = file => file.docs.filter(doc => doc.mandatory && (!doc.hard || !
 const pill = (label, style="") => `<span class="pill ${style}">${escapeHTML(label)}</span>`;
 const status = file => missing(file).length ? pill("Pending","warn") : pill("Complete","good");
 const fileById = id => state.files.find(file => file.id === id);
+const icons = {
+  folder:'<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  request:'<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 13h8m-8 4h6"/>',
+  reports:'<path d="M4 20v-4m5 4V9m6 11V5m5 15V3"/>',
+  activity:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  location:'<path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 22v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>',
+  logout:'<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-12 4 4-4 4m-7-4h11"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  next:'<path d="m9 6 6 6-6 6"/>'
+};
+const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const navIcons = {Files:"folder",Requests:"request","My Requests":"request",Reports:"reports",Activity:"activity"};
+
 
 async function api(path, data) {
   const response = await fetch("/api/" + path, data === undefined ? {} : {
@@ -52,7 +67,7 @@ async function change(data, message, close=true) {
 }
 function login() {
   if (dialog.open) dialog.close();
-  $("account").textContent = "";
+  $("account").hidden = true;
   nav.hidden = true;
   const signingUp = accountMode === "signup";
   const roleName = loginRole === "admin" ? "Admin" : "Faculty";
@@ -93,14 +108,16 @@ function login() {
 }
 function render() {
   if (!state) return login();
-  $("account").innerHTML = `<small>${admin() ? "Admin" : "Faculty"} · ${escapeHTML(state.user.email)}</small><button id="sign-out">Sign out</button>`;
+  $("account").hidden = false;
+  $("account").innerHTML = `<div class="account-role" title="${escapeHTML(state.user.email)}">${icon("user")}${admin() ? "Admin" : "Faculty"}</div>
+    <button id="sign-out">${icon("logout")}Sign out</button>`;
   $("sign-out").onclick = async () => {
     try { await api("logout",{}); state = undefined; login(); }
     catch (error) { notice(error.message); }
   };
   nav.hidden = false;
   const pages = admin() ? ["Files","Requests","Reports","Activity"] : ["Files","My Requests"];
-  nav.innerHTML = pages.map(page => `<button data-view="${page}" ${page === view ? 'aria-current="page"' : ""}>${page}</button>`).join("");
+  nav.innerHTML = pages.map(page => `<button data-view="${page}" ${page === view ? 'aria-current="page"' : ""}>${icon(navIcons[page])}${page}</button>`).join("");
   nav.querySelectorAll("button").forEach(button => button.onclick = async () => {
     view = button.dataset.view;
     try { state = await api("state"); render(); }
@@ -114,17 +131,23 @@ function render() {
 function renderFiles() {
   const overdue = admin() ? state.requests.filter(overdueLoan).length : 0;
   const months = [...new Set(state.files.map(file => file.date.slice(0,7)))].sort().reverse();
-  main.innerHTML = `<div class="title-row"><div><h1>Programme files</h1><p>Find programme records and their physical locations.</p></div>
+  const summary = [
+    {label:"Registered files", count:state.files.length, filter:"", glyph:"folder"},
+    {label:"Location unassigned", count:state.files.filter(file => !file.rack).length, filter:"Unassigned", glyph:"location"},
+    {label:"Overdue returns", count:overdue, filter:"Overdue", glyph:"calendar"}
+  ];
+  main.innerHTML = `<div class="title-row page-heading"><div><h1>Programme files</h1><p>Manage programme records and physical files.</p></div>
     ${admin() ? '<button class="primary" id="register">+ Register programme</button>' : ""}</div>
-    ${admin() ? `<div class="stats"><button class="stat" data-filter=""><strong>${state.files.length}</strong>Registered</button>
-    <button class="stat" data-filter="Unassigned"><strong>${state.files.filter(file => !file.rack).length}</strong>Unassigned</button>
-    <button class="stat" data-filter="Overdue"><strong>${overdue}</strong>Overdue</button></div>` : ""}
-    <div class="filters">
-      <input id="search" type="search" placeholder="Search programme, file ID, rack or row" aria-label="Search files">
-      <select id="month" aria-label="Programme month"><option value="">All months</option>${months.map(month => `<option value="${month}">${new Date(month+"-01T12:00:00").toLocaleDateString("en-IN",{month:"long",year:"numeric"})}</option>`).join("")}</select>
-      <select id="availability" aria-label="Physical availability"><option value="">All files</option>${["Available","Reserved","Checked out","Unassigned",...(admin() ? ["Overdue"] : [])].map(option => `<option>${option}</option>`).join("")}</select>
-    </div>
-    <section class="panel register" id="file-list" aria-label="File register"></section>`;
+    ${admin() ? `<div class="stats">${summary.map(({label,count,filter,glyph}) => `<button class="stat" data-filter="${filter}">
+      <span class="stat-icon">${icon(glyph)}</span><span>${label}<strong>${count}</strong></span></button>`).join("")}</div>` : ""}
+    <section class="panel register" aria-label="File register">
+      <div class="filters register-filters">
+        <label class="search-field">${icon("search")}<input id="search" type="search" placeholder="Search programme, file ID or location" aria-label="Search files"></label>
+        <select id="month" aria-label="Programme month"><option value="">All months</option>${months.map(month => `<option value="${month}">${new Date(month+"-01T12:00:00").toLocaleDateString("en-IN",{month:"long",year:"numeric"})}</option>`).join("")}</select>
+        <select id="availability" aria-label="Physical availability"><option value="">All files</option>${["Available","Reserved","Checked out","Unassigned",...(admin() ? ["Overdue"] : [])].map(option => `<option>${option}</option>`).join("")}</select>
+      </div>
+      <div id="file-list"></div>
+    </section>`;
   const inputs = {query:$("search"),month:$("month"),availability:$("availability")};
   for (const [key,input] of Object.entries(inputs)) {
     input.value = filters[key];
@@ -147,12 +170,21 @@ function renderFileRows() {
     const available = !filter || (filter === "Unassigned" ? !file.rack : filter === "Overdue" ? overdueFiles.has(file.id) : file.availability === filter);
     return match && file.date.startsWith(filters.month) && available;
   }).sort((a,b) => b.date.localeCompare(a.date));
-  $("file-list").innerHTML = records.length ? `<table><thead><tr><th>Programme</th><th>Batch</th><th>Location</th><th>Documentation</th><th>Physical file</th></tr></thead>
-    <tbody>${records.map(file => `<tr><td><button class="link" data-file="${file.id}">${escapeHTML(file.name)}</button><br><small>${format(file.date)} · <span class="code">${file.id}</span></small></td>
-    <td data-label="Batch">${escapeHTML(file.batch)}</td><td data-label="Location">${escapeHTML(locationText(file))}</td>
-    <td data-label="Documentation">${status(file)}</td><td data-label="Physical file">${pill(file.availability,file.availability === "Available" ? "good" : "warn")}</td></tr>`).join("")}</tbody></table>`
+  $("file-list").innerHTML = records.length ? `<table><thead><tr><th scope="col">Programme</th><th scope="col">Batch</th><th scope="col">File location</th><th scope="col">Documentation</th><th scope="col" colspan="2">Physical file</th></tr></thead>
+    <tbody>${records.map(file => `<tr data-record="${file.id}">
+    <td class="programme-cell"><button class="link" data-file="${file.id}">${escapeHTML(file.name)}</button>
+    <small>${format(file.date)} · <span class="code">${file.id}</span></small></td>
+    <td data-label="Batch">${escapeHTML(file.batch)}</td><td data-label="File location">${escapeHTML(locationText(file))}</td>
+    <td data-label="Documentation">${status(file)}</td><td data-label="Physical file">${pill(file.availability,file.availability === "Available" ? "good" : "warn")}</td>
+    <td class="open-chevron">${icon("next")}</td></tr>`).join("")}</tbody></table>`
     : '<div class="empty">No programme files match this view.</div>';
-  $("file-list").querySelectorAll("[data-file]").forEach(button => button.onclick = () => details(fileById(button.dataset.file)));
+  $("file-list").querySelectorAll("[data-record]").forEach(row => {
+    const open = () => details(fileById(row.dataset.record));
+    row.onclick = event => {
+      if (!event.target.closest("button")) open();
+    };
+    row.querySelector("button").onclick = open;
+  });
 }
 function openDialog(title, body) {
   dialog.innerHTML = `<div class="title-row"><h2 id="dialog-title">${escapeHTML(title)}</h2><button type="button" id="close-dialog" aria-label="Close">×</button></div>${body}`;
