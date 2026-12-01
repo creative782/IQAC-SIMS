@@ -396,7 +396,7 @@ function reportRange() {
 function renderReports() {
   main.innerHTML = `<h1>Documentation reports</h1><div class="filters">
     <select id="report-type" aria-label="Report type"><option value="monthly">Monthly</option><option value="weekly">Weekly</option></select>
-    <label>Date in period<input type="date" value="${today()}" id="period"></label>
+    <div><input type="date" value="${today()}" id="period" aria-label="Report date"></div>
     <button id="report-print">Print / Save PDF</button><button id="csv">Download CSV</button>
     </div><div id="report"></div>`;
   function build() {
