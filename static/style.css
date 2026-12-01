@@ -123,3 +123,21 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   .layout>main{padding:0}
   body.label-mode .layout{display:none}
 }
+
+.brand-logo{flex:none;object-fit:contain}
+.account-role{min-width:0;overflow-wrap:anywhere;font-size:14px}
+.account-roles{margin-bottom:16px}
+.password-field{display:flex;gap:6px}
+.password-field input{min-width:0}
+.password-field button{flex:none}
+.remember-options,.login-links{display:flex;gap:6px 16px;flex-wrap:wrap;justify-content:space-between}
+.auth-note{font-size:13px;margin:0}
+.account-actions{display:grid;gap:6px;min-width:124px}
+#account-list table{margin-top:10px}
+#account-list td{overflow-wrap:anywhere}
+@media(max-width:900px){
+  #account .account-role{display:flex;padding:0;max-width:42vw;font-size:12px;line-height:1.25}
+  #account .account-role .icon{display:none}
+  #account{justify-items:end;gap:3px}
+  #account button{min-height:32px;padding:3px 0}
+}

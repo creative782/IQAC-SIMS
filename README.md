@@ -12,7 +12,7 @@ python app.py add-user faculty faculty@example.com
 python app.py
 ```
 
-Enter a distinct password when prompted for each account. Open http://127.0.0.1:8000 and select the matching sign-in type. Repeat the faculty command for each faculty member. There are no pre-created accounts.
+Enter a distinct password when prompted for each account. For local admin testing, set `IQAC_PASSKEY_ORIGIN=http://localhost:8000`, then open http://localhost:8000 and select Admin. Use the one-time setup code printed by the admin creation command. Repeat the faculty command for each faculty member. There are no pre-created accounts.
 
 ## Existing records
 
@@ -38,10 +38,12 @@ The app registers files and tracks their status and shelf location. Actual docum
 
 1. Import `creative782/IQAC-SIMS` from GitHub in Vercel. Use the Flask preset and the repository root. The project config selects `index:app`.
 2. Connect a PostgreSQL database such as Neon from Vercel Marketplace. Make sure its connection string is available to the project as the secret environment variable `DATABASE_URL` for Production, then deploy or redeploy. Use a separate database for Preview if you enable that environment.
-3. In Vercel **Settings → Environment Variables**, add `IQAC_ADMIN_SETUP_CODE` and `IQAC_FACULTY_INVITE_CODE` in Production. Use two different random secrets of at least 16 characters. Redeploy after saving the variables.
-4. Open the production URL and choose **Admin → New here? Create an account**. Enter your email, a password of at least 12 characters, and the admin setup code. Browser signup can create the first admin only.
-5. Share the faculty invite code with authorized staff. They can choose **Faculty → New here? Create an account**. Remove or rotate the faculty invite code and redeploy when you want to close signup or issue a new code.
+3. Keep `IQAC_FACULTY_INVITE_CODE` in Production to allow faculty signup. Use a random secret of at least 16 characters.
+4. Sign in with your existing admin email and password. On the first sign-in, enter the existing `IQAC_ADMIN_SETUP_CODE` and register a passkey on your device. The default passkey origin is `https://iqac-sims.vercel.app`. If you use a different production domain, set `IQAC_PASSKEY_ORIGIN` to its exact HTTPS origin before enrolling.
+5. In **Faculty Accounts**, add a backup passkey on another device. Grant admin access to named faculty accounts and share each one-time enrollment code privately. New browser signups are faculty only.
+6. Faculty can request password resets on the sign-in page. In **Faculty Accounts**, an admin can issue a one-time link valid for 30 minutes and share it privately. A completed reset ends the faculty member's existing sessions.
 
-Each signup option is disabled until its code is configured. The terminal `add-user` command remains available for additional admin accounts. To use it against the hosted database, install the PostgreSQL driver with `python -m pip install "psycopg[binary]>=3.2,<4"`, then set `DATABASE_URL` in your terminal to the same database connection string.
+For a new database, create the first admin with the terminal `add-user admin` command. Install the database driver with `python -m pip install "psycopg[binary]>=3.2,<4"`, then set `DATABASE_URL` in your terminal to the database connection string. The command prints the one-time admin passkey setup code. Keep this value private. Existing production admins who have not enrolled can use the environment setup code until the first admin passkey is registered.
+
 
 When `DATABASE_URL` is set, all records and sessions use PostgreSQL. Local operation without that variable continues to use SQLite. You can use the legacy JSON import command with `DATABASE_URL` set to import v0.2 data into a new empty hosted register.

@@ -2,6 +2,16 @@
 const $ = id => document.getElementById(id);
 const main = $("main"), dialog = $("dialog"), nav = $("nav");
 let state, view = "Files", loginRole = "faculty", accountMode = "login", noticeTimer;
+const rememberedEmailKey = "iqac-faculty-email";
+function rememberedEmail(value) {
+  try {
+    if (value === undefined) return localStorage.getItem(rememberedEmailKey) || "";
+    if (value) localStorage.setItem(rememberedEmailKey, value);
+    else localStorage.removeItem(rememberedEmailKey);
+  } catch {
+    return "";
+  }
+}
 const filters = {query:"", month:"", availability:""};
 const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, char =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
@@ -26,7 +36,7 @@ const icons = {
   next:'<path d="m9 6 6 6-6 6"/>'
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
-const navIcons = {Files:"folder",Requests:"request","My Requests":"request",Reports:"reports",Activity:"activity"};
+const navIcons = {"Faculty Accounts":"user",Files:"folder",Requests:"request","My Requests":"request",Reports:"reports",Activity:"activity"};
 
 
 async function api(path, data) {
@@ -65,29 +75,79 @@ async function change(data, message, close=true) {
   render();
   notice(message);
 }
+function passwordField(label, autocomplete, minimum=0) {
+  return `<label>${label}<span class="password-field"><input required type="password" name="password" maxlength="256"
+    ${minimum ? 'minlength="' + minimum + '"' : ""} autocomplete="${autocomplete}">
+    <button type="button" data-show-password aria-pressed="false">Show</button></span></label>`;
+}
+function bindPasswordToggles(container) {
+  container.querySelectorAll("[data-show-password]").forEach(button => {
+    button.onclick = () => {
+      const input = button.parentElement.querySelector("input");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.textContent = show ? "Hide" : "Show";
+      button.setAttribute("aria-pressed", String(show));
+    };
+  });
+}
+async function passkey(offer, setupCode="") {
+  const registration = ["enroll","backup"].includes(offer.passkey);
+  const parser = registration ? "parseCreationOptionsFromJSON" : "parseRequestOptionsFromJSON";
+  if (!window.PublicKeyCredential?.[parser]) {
+    throw new Error("Passkey verification needs a current browser on a supported device.");
+  }
+  const publicKey = PublicKeyCredential[parser](offer.options);
+  const credential = await (registration ? navigator.credentials.create({publicKey}) : navigator.credentials.get({publicKey}));
+  if (!credential) throw new Error("Passkey verification was cancelled.");
+  return api("passkey/finish",{challengeToken:offer.challengeToken,credential:credential.toJSON(),setupCode});
+}
+async function signedIn() {
+  state = await api("state");
+  accountMode = "login";
+  view = "Files";
+  render();
+}
+function enrollAdmin(offer) {
+  openDialog("Set up your admin passkey",`<p>Enter your private setup code, then use your device to register a passkey.</p>
+    <form id="enroll-form"><label>Admin setup code<input required name="setupCode" maxlength="256" type="password" autocomplete="off"></label>
+    <div class="error" role="alert"></div><button class="primary" type="submit">Register passkey</button></form>`);
+  submit($("enroll-form"), async data => {
+    await passkey(offer,data.setupCode);
+    dialog.close();
+    await signedIn();
+  });
+}
 function login() {
   if (dialog.open) dialog.close();
   $("account").hidden = true;
   nav.hidden = true;
   const signingUp = accountMode === "signup";
-  const roleName = loginRole === "admin" ? "Admin" : "Faculty";
+  const faculty = signingUp || loginRole === "faculty";
+  const saved = faculty ? rememberedEmail() : "";
+  const roleName = faculty ? "faculty" : "admin";
   main.innerHTML = `<section class="panel login">
-    <h1>${signingUp ? "Create account" : "Sign in"}</h1>
-    <p>${signingUp
-      ? loginRole === "admin" ? "Use your setup code to create the first admin account." : "Use the invite code from your IQAC administrator."
-      : "Access the programme file register."}</p>
-    <div class="actions" aria-label="Account role">
-      ${["faculty","admin"].map(role => `<button type="button" data-role="${role}" class="${loginRole === role ? "primary" : ""}" aria-pressed="${loginRole === role}">${role === "admin" ? "Admin" : "Faculty"}</button>`).join("")}
-    </div><br>
+    <h1>${signingUp ? "Create faculty account" : "Sign in"}</h1>
+    <p>${signingUp ? "Use the invite code from your IQAC administrator." : "Access the programme file register."}</p>
+    ${signingUp ? "" : `<div class="actions account-roles" aria-label="Account role">
+      ${["faculty","admin"].map(role => `<button type="button" data-role="${role}" class="${loginRole === role ? "primary" : ""}" aria-pressed="${loginRole === role}">${role === "admin" ? "Admin" : "Faculty"}</button>`).join("")}</div>`}
     <form id="login-form">
-      <label>Email<input required type="email" name="email" maxlength="254" autocomplete="username"></label>
-      <label>Password<input required type="password" name="password" maxlength="256" ${signingUp ? 'minlength="12" autocomplete="new-password"' : 'autocomplete="current-password"'}></label>
-      ${signingUp ? `<label>${roleName} ${loginRole === "admin" ? "setup" : "invite"} code<input required name="code" type="password" maxlength="256" autocomplete="off"></label>` : ""}
+      <label>Email<input required type="email" name="email" value="${escapeHTML(saved)}" maxlength="254" autocomplete="username"></label>
+      ${passwordField("Password",signingUp ? "new-password" : "current-password",signingUp ? 6 : 0)}
+      ${signingUp ? '<label>Faculty invite code<input required name="code" type="password" maxlength="256" autocomplete="off"></label>' : ""}
+      ${faculty ? `<div class="remember-options">
+        <label class="inline"><input type="checkbox" name="rememberEmail" ${saved ? "checked" : ""}> Remember my email</label>
+        <label class="inline"><input type="checkbox" name="remember"> Remember me for 30 days</label>
+      </div>` : '<p class="auth-note">Admin sign-in requires a registered passkey.</p>'}
       <div class="error" role="alert"></div>
-      <button type="submit" class="primary">${signingUp ? `Create ${roleName.toLowerCase()} account` : `Sign in as ${roleName.toLowerCase()}`}</button>
-      <button type="button" id="account-mode" class="link">${signingUp ? "Already have an account? Sign in" : "New here? Create an account"}</button>
+      <button type="submit" class="primary">${signingUp ? "Create faculty account" : "Sign in as " + roleName}</button>
+      <div class="login-links">
+        <button type="button" id="account-mode" class="link">${signingUp ? "Back to sign in" : "Create a faculty account"}</button>
+        ${!signingUp && faculty ? '<button type="button" id="forgot" class="link">Forgot password?</button>' : ""}
+      </div>
     </form>
   </section>`;
+  bindPasswordToggles(main);
   main.querySelectorAll("[data-role]").forEach(button => button.onclick = () => {
     loginRole = button.dataset.role;
     login();
@@ -95,28 +155,55 @@ function login() {
   });
   $("account-mode").onclick = () => {
     accountMode = signingUp ? "login" : "signup";
+    loginRole = "faculty";
     login();
     $("login-form").elements.email.focus();
   };
+  if ($("forgot")) $("forgot").onclick = () => forgotPassword($("login-form").elements.email.value);
   submit($("login-form"), async data => {
-    await api(accountMode,{...data,role:loginRole});
-    state = await api("state");
-    accountMode = "login";
-    view = "Files";
-    render();
+    const result = await api(accountMode,{...data,role:roleName,remember:data.remember === "on"});
+    if (faculty) rememberedEmail(data.rememberEmail === "on" ? data.email.trim().toLowerCase() : "");
+    if (result.passkey === "enroll") return enrollAdmin(result);
+    if (result.passkey) await passkey(result);
+    await signedIn();
   });
 }
+function forgotPassword(email) {
+  openDialog("Request a password reset", `<p>Your IQAC administrator can issue a reset link for your faculty account.</p>
+    <form id="forgot-form">${field("Faculty email","email",email,"email")}
+    <div class="error" role="alert"></div><button class="primary" type="submit">Request reset</button></form>`);
+  submit($("forgot-form"),async data => {
+    await api("forgot",data);
+    dialog.close();
+    notice("If the email matches an active faculty account, the request will appear for your administrator.");
+  });
+}
+function resetPassword(token) {
+  history.replaceState(null,"",location.pathname + location.search);
+  main.innerHTML = `<section class="panel login"><h1>Set a new password</h1>
+    <form id="reset-form">${passwordField("New password","new-password",6)}
+    <div class="error" role="alert"></div><button type="submit" class="primary">Save password</button></form></section>`;
+  bindPasswordToggles(main);
+  submit($("reset-form"), async data => {
+    await api("reset",{password:data.password,token});
+    state = undefined;
+    loginRole = "faculty";
+    login();
+    notice("Password updated. Sign in with your new password.");
+  });
+}
+
 function render() {
   if (!state) return login();
   $("account").hidden = false;
-  $("account").innerHTML = `<div class="account-role" title="${escapeHTML(state.user.email)}">${icon("user")}${admin() ? "Admin" : "Faculty"}</div>
+  $("account").innerHTML = `<div class="account-role" title="${escapeHTML(state.user.email)}">${icon("user")}${admin() ? "Admin" : escapeHTML(state.user.email)}</div>
     <button id="sign-out">${icon("logout")}Sign out</button>`;
   $("sign-out").onclick = async () => {
     try { await api("logout",{}); state = undefined; login(); }
     catch (error) { notice(error.message); }
   };
   nav.hidden = false;
-  const pages = admin() ? ["Files","Requests","Reports","Activity"] : ["Files","My Requests"];
+  const pages = admin() ? ["Files","Requests","Reports","Activity","Faculty Accounts"] : ["Files","My Requests"];
   nav.innerHTML = pages.map(page => `<button data-view="${page}" ${page === view ? 'aria-current="page"' : ""}>${icon(navIcons[page])}${page}</button>`).join("");
   nav.querySelectorAll("button").forEach(button => button.onclick = async () => {
     view = button.dataset.view;
@@ -126,6 +213,7 @@ function render() {
   if (view === "Files") renderFiles();
   else if (view === "Reports") renderReports();
   else if (view === "Activity") renderActivity();
+  else if (view === "Faculty Accounts") renderAccounts();
   else renderRequests();
 }
 function renderFiles() {
@@ -356,7 +444,100 @@ function downloadReport(files,start) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url),1000);
 }
-api("state").then(data => {state = data; render();}).catch(error => {
+const resetToken = new URLSearchParams(location.hash.slice(1)).get("reset");
+if (resetToken) resetPassword(resetToken);
+else api("state").then(data => {state = data; render();}).catch(error => {
   if (error.status === 401) login();
   else main.textContent = error.status === 503 ? error.message : "The register could not be loaded. Refresh to retry.";
 });
+
+const accountActions = {
+  grant:"Grant admin access", revoke:"Revoke admin access", reset:"Issue reset link",
+  disable:"Disable account", restore:"Restore account"
+};
+async function adminAction(path,data) {
+  try {
+    return await api(path,data);
+  } catch (error) {
+    if (error.status !== 428) throw error;
+    await passkey(await api("passkey/start",{purpose:"confirm"}));
+    return api(path,data);
+  }
+}
+function accountSecret(title,value,message) {
+  openDialog(title,`<p>${message}</p><label>Copy and share privately
+    <input id="account-secret" readonly value="${escapeHTML(value)}"></label>`);
+  $("account-secret").onclick = event => event.target.select();
+  $("account-secret").select();
+}
+async function renderAccounts() {
+  main.innerHTML = `<div class="title-row page-heading"><div><h1>Faculty accounts</h1>
+    <p>Manage staff access and faculty password resets.</p></div>
+    <button id="backup-passkey">Add backup passkey</button></div>
+    <section class="panel"><label>Search by email<input type="search" id="account-search"></label>
+    <div id="account-list" class="table-wrap" aria-live="polite">Loading accounts…</div></section>
+    <section class="panel"><h2>Account activity</h2><div id="account-events" class="table-wrap"></div></section>`;
+  const list = $("account-list");
+  const backup = $("backup-passkey");
+  backup.onclick = async () => {
+    backup.disabled = true;
+    try {
+      await passkey(await adminAction("passkey/start",{purpose:"backup"}));
+      notice("Backup passkey registered.");
+      renderAccounts();
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      backup.disabled = false;
+    }
+  };
+  let data;
+  try {
+    data = await api("accounts");
+  } catch (error) {
+    list.textContent = error.message;
+    return;
+  }
+  if (!list.isConnected) return;
+  const time = value => value ? new Date(value * 1000).toLocaleString("en-IN") : "—";
+  $("account-events").innerHTML = data.events.length ? `<table><thead><tr><th>Event</th><th>Account</th><th>By</th><th>When</th></tr></thead><tbody>
+    ${data.events.map(event => `<tr><td>${escapeHTML(event.event)}</td><td>${escapeHTML(event.email)}</td>
+      <td>${escapeHTML(event.actor)}</td><td>${time(event.time)}</td></tr>`).join("")}</tbody></table>`
+    : '<p class="empty">No account activity yet.</p>';
+  function renderRows() {
+    const query = $("account-search").value.trim().toLowerCase();
+    const accounts = data.accounts.filter(account => account.email.toLowerCase().includes(query));
+    list.innerHTML = `<table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Actions</th></tr></thead><tbody>
+      ${accounts.map(account => {
+        const actions = account.disabled ? ["restore"] : account.role === "faculty" ? ["reset","grant","disable"] :
+          account.email === state.user.email ? [] : ["revoke","disable"];
+        const resetStatus = account.resetExpires * 1000 > Date.now() ? "Reset link issued" : "Reset requested";
+        return `<tr><td>${escapeHTML(account.email)}</td><td>${pill(account.role)}</td>
+          <td>${account.disabled ? "Disabled" : "Active"}${account.requested ? `<br><small>${resetStatus}</small>` : ""}</td>
+          <td>${time(account.lastSignIn)}</td><td><div class="account-actions">${actions.map(action =>
+            `<button class="link" data-account-action="${action}" data-email="${escapeHTML(account.email)}">${accountActions[action]}</button>`).join("")}</div></td></tr>`;
+      }).join("")}
+      ${accounts.length ? "" : '<tr><td colspan="5">No matching accounts.</td></tr>'}</tbody></table>`;
+    list.querySelectorAll("[data-account-action]").forEach(button => button.onclick = () => {
+      const {accountAction:action,email} = button.dataset;
+      openDialog(accountActions[action],`<p>${escapeHTML(email)}</p><form id="account-action-form">
+        <div class="error" role="alert"></div><button type="submit" class="primary">${accountActions[action]}</button></form>`);
+      submit($("account-action-form"),async () => {
+        const result = await adminAction("accounts/action",{email,action});
+        if (result.resetToken) {
+          const link = new URL(location.origin);
+          link.hash = "reset=" + encodeURIComponent(result.resetToken);
+          accountSecret("Faculty password reset",link.href,"This link is valid for 30 minutes and can be used once.");
+        } else if (result.setupCode) {
+          accountSecret("Admin setup code",result.setupCode,"Share this one-time code with this person so they can register their passkey at Admin sign-in.");
+        } else {
+          dialog.close();
+          notice("Account updated.");
+        }
+        renderAccounts();
+      });
+    });
+  }
+  $("account-search").oninput = renderRows;
+  renderRows();
+}
