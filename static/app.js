@@ -18,7 +18,7 @@ const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, char =>
 const admin = () => state.user.role === "admin";
 const today = () => new Date().toLocaleDateString("sv-SE");
 const format = value => new Date(value + "T12:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});
-const locationText = file => file.rack ? `Rack ${file.rack} · Row ${file.row}` : "Not assigned";
+const locationText = file => file.rack ? `Rack ${file.rack}` : "Not assigned";
 const missing = file => file.docs.filter(doc => doc.mandatory && (!doc.hard || !doc.soft));
 const pill = (label, style="") => `<span class="pill ${style}">${escapeHTML(label)}</span>`;
 const status = file => missing(file).length ? pill("Pending","warn") : pill("Complete","good");
@@ -308,7 +308,7 @@ function programmeForm(file) {
   openDialog(editing ? "Update programme" : "Register programme", `<form id="programme-form">
     ${field("Programme name","name",file?.name)}
     <div class="fields">${field("Programme date","date",file?.date ?? today(),"date")}${field("Batch","batch",file?.batch)}</div>
-    <div class="fields">${field("Rack","rack",file?.rack,"text",false)}${field("Row","row",file?.row,"text",false)}</div>
+    ${field("Rack","rack",file?.rack,"text",false)}
     ${editing ? '<h3>Documentation checklist</h3><div id="docs"></div><button id="add-doc" type="button">+ Additional document</button>' : ""}
     <div class="error" role="alert"></div><button type="submit" class="primary">${editing ? "Save changes" : "Register programme"}</button>
   </form>`);
