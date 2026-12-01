@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -209,6 +210,37 @@ def session_cookie(token="", secure=False):
     return f"iqac_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}" + ("; Secure" if secure else "")
 
 
+def start_session(db, email, previous, now, secure):
+    raw = secrets.token_urlsafe(32)
+    db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, previous))
+    db.execute("INSERT INTO sessions VALUES(?,?,?)", (token_digest(raw), email, now + SESSION_AGE))
+    return {"ok": True}, session_cookie(raw, secure)
+
+
+def signup(db, data):
+    role = field(data, "role", 10)
+    require(role in {"admin", "faculty"}, "Choose Admin or Faculty.")
+    setting = "IQAC_ADMIN_SETUP_CODE" if role == "admin" else "IQAC_FACULTY_INVITE_CODE"
+    expected = os.getenv(setting, "")
+    require(len(expected) >= 16, "Signup for this role is disabled. Contact your IQAC administrator.", 403)
+    code = field(data, "code", 256)
+    require(hmac.compare_digest(code.encode(), expected.encode()), "The signup code is incorrect.", 403)
+    email = field(data, "email", 254).lower()
+    require(re.fullmatch(r"[^@\s]+@[^@\s]+", email), "Enter a valid email address.")
+    password = field(data, "password", 256)
+    require(len(password) >= 12, "Use a password with at least 12 characters.")
+    salt = secrets.token_bytes(16)
+    password_hash = password_digest(password, salt)
+    lock_register(db)
+    if role == "admin":
+        require(not db.execute("SELECT 1 FROM users WHERE role=?", (role,)).fetchone(),
+                "An admin account already exists. Use Admin sign in.", 409)
+    inserted = db.execute("INSERT INTO users VALUES(?,?,?,?) ON CONFLICT(email) DO NOTHING",
+                          (email, role, salt, password_hash))
+    require(inserted.rowcount == 1, "An account with this email already exists. Sign in instead.", 409)
+    return email
+
+
 def api(env, path, method):
     secure = os.getenv("IQAC_SECURE_COOKIE") == "1" or env["wsgi.url_scheme"] == "https"
     token = SimpleCookie(env.get("HTTP_COOKIE", "")).get("iqac_session")
@@ -225,6 +257,9 @@ def api(env, path, method):
             raise Problem(400, "Invalid JSON.") from None
         require(isinstance(data, dict), "Expected an object.")
     with closing(connect()) as db, db:
+        if path == "/api/signup" and method == "POST":
+            email = signup(db, data)
+            return start_session(db, email, digest, now, secure)
         if path == "/api/login" and method == "POST":
             email = field(data, "email", 254).lower()
             password = field(data, "password", 256)
@@ -233,10 +268,7 @@ def api(env, path, method):
             candidate = password_digest(password, user[1] if user else bytes(16))
             require(user and hmac.compare_digest(candidate, user[2]) and user[0] == role,
                     "Check your email, password and sign-in type.", 401)
-            raw = secrets.token_urlsafe(32)
-            db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, digest))
-            db.execute("INSERT INTO sessions VALUES(?,?,?)", (token_digest(raw), email, now + SESSION_AGE))
-            return {"ok": True}, session_cookie(raw, secure)
+            return start_session(db, email, digest, now, secure)
         user = db.execute("SELECT u.email,u.role FROM sessions s JOIN users u ON u.email=s.email "
                           "WHERE s.token=? AND s.expires>?", (digest, now)).fetchone()
         require(user, "Sign in to continue.", 401)

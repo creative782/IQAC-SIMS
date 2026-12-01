@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const main = $("main"), dialog = $("dialog"), nav = $("nav");
-let state, view = "Files", loginRole = "faculty", noticeTimer;
+let state, view = "Files", loginRole = "faculty", accountMode = "login", noticeTimer;
 const filters = {query:"", month:"", availability:""};
 const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, char =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
@@ -54,16 +54,23 @@ function login() {
   if (dialog.open) dialog.close();
   $("account").textContent = "";
   nav.hidden = true;
+  const signingUp = accountMode === "signup";
+  const roleName = loginRole === "admin" ? "Admin" : "Faculty";
   main.innerHTML = `<section class="panel login">
-    <h1>Sign in</h1><p>Access the programme file register.</p>
-    <div class="actions" aria-label="Sign-in type">
+    <h1>${signingUp ? "Create account" : "Sign in"}</h1>
+    <p>${signingUp
+      ? loginRole === "admin" ? "Use your setup code to create the first admin account." : "Use the invite code from your IQAC administrator."
+      : "Access the programme file register."}</p>
+    <div class="actions" aria-label="Account role">
       ${["faculty","admin"].map(role => `<button type="button" data-role="${role}" class="${loginRole === role ? "primary" : ""}" aria-pressed="${loginRole === role}">${role === "admin" ? "Admin" : "Faculty"}</button>`).join("")}
     </div><br>
     <form id="login-form">
-      <label>Email<input required type="email" name="email" autocomplete="username"></label>
-      <label>Password<input required type="password" name="password" autocomplete="current-password"></label>
+      <label>Email<input required type="email" name="email" maxlength="254" autocomplete="username"></label>
+      <label>Password<input required type="password" name="password" maxlength="256" ${signingUp ? 'minlength="12" autocomplete="new-password"' : 'autocomplete="current-password"'}></label>
+      ${signingUp ? `<label>${roleName} ${loginRole === "admin" ? "setup" : "invite"} code<input required name="code" type="password" maxlength="256" autocomplete="off"></label>` : ""}
       <div class="error" role="alert"></div>
-      <button type="submit" class="primary">Sign in as ${loginRole === "admin" ? "admin" : "faculty"}</button>
+      <button type="submit" class="primary">${signingUp ? `Create ${roleName.toLowerCase()} account` : `Sign in as ${roleName.toLowerCase()}`}</button>
+      <button type="button" id="account-mode" class="link">${signingUp ? "Already have an account? Sign in" : "New here? Create an account"}</button>
     </form>
   </section>`;
   main.querySelectorAll("[data-role]").forEach(button => button.onclick = () => {
@@ -71,9 +78,15 @@ function login() {
     login();
     main.querySelector(`[data-role="${loginRole}"]`).focus();
   });
+  $("account-mode").onclick = () => {
+    accountMode = signingUp ? "login" : "signup";
+    login();
+    $("login-form").elements.email.focus();
+  };
   submit($("login-form"), async data => {
-    await api("login",{...data,role:loginRole});
+    await api(accountMode,{...data,role:loginRole});
     state = await api("state");
+    accountMode = "login";
     view = "Files";
     render();
   });
