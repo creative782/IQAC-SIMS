@@ -91,7 +91,7 @@ function bindPasswordToggles(container) {
     };
   });
 }
-async function passkey(offer, setupCode="") {
+async function passkey(offer, setupCode="", recoveryPassword) {
   const registration = ["enroll","backup"].includes(offer.passkey);
   const parser = registration ? "parseCreationOptionsFromJSON" : "parseRequestOptionsFromJSON";
   if (!window.PublicKeyCredential?.[parser]) {
@@ -100,7 +100,7 @@ async function passkey(offer, setupCode="") {
   const publicKey = PublicKeyCredential[parser](offer.options);
   const credential = await (registration ? navigator.credentials.create({publicKey}) : navigator.credentials.get({publicKey}));
   if (!credential) throw new Error("Passkey verification was cancelled.");
-  return api("passkey/finish",{challengeToken:offer.challengeToken,credential:credential.toJSON(),setupCode});
+  return api("passkey/finish",{challengeToken:offer.challengeToken,credential:credential.toJSON(),setupCode,password:recoveryPassword});
 }
 async function signedIn() {
   state = await api("state");
@@ -143,7 +143,7 @@ function login() {
       <button type="submit" class="primary">${signingUp ? "Create faculty account" : "Sign in as " + roleName}</button>
       <div class="login-links">
         <button type="button" id="account-mode" class="link">${signingUp ? "Back to sign in" : "Create a faculty account"}</button>
-        ${!signingUp && faculty ? '<button type="button" id="forgot" class="link">Forgot password?</button>' : ""}
+        ${!signingUp ? '<button type="button" id="forgot" class="link">Forgot password?</button>' : ""}
       </div>
     </form>
   </section>`;
@@ -159,7 +159,11 @@ function login() {
     login();
     $("login-form").elements.email.focus();
   };
-  if ($("forgot")) $("forgot").onclick = () => forgotPassword($("login-form").elements.email.value);
+  if ($("forgot")) $("forgot").onclick = () => {
+    const email = $("login-form").elements.email.value;
+    if (faculty) forgotPassword(email);
+    else recoverAdmin(email);
+  };
   submit($("login-form"), async data => {
     const result = await api(accountMode,{...data,role:roleName,remember:data.remember === "on"});
     if (faculty) rememberedEmail(data.rememberEmail === "on" ? data.email.trim().toLowerCase() : "");
@@ -176,6 +180,19 @@ function forgotPassword(email) {
     await api("forgot",data);
     dialog.close();
     notice("If the email matches an active faculty account, the request will appear for your administrator.");
+  });
+}
+function recoverAdmin(email) {
+  openDialog("Reset admin password", `<p>Use a registered admin passkey, including your backup passkey, to reset your password.</p>
+    <form id="admin-recovery-form">${field("Admin email","email",email,"email")}
+    ${passwordField("New password","new-password",6)}
+    <div class="error" role="alert"></div><button class="primary" type="submit">Verify passkey and reset</button></form>`);
+  bindPasswordToggles(dialog);
+  submit($("admin-recovery-form"),async data => {
+    const offer = await api("admin-recovery",{email:data.email});
+    await passkey(offer,"",data.password);
+    dialog.close();
+    notice("Admin password updated. Sign in with your new password.");
   });
 }
 function resetPassword(token) {
@@ -219,9 +236,10 @@ function render() {
 function renderFiles() {
   const overdue = admin() ? state.requests.filter(overdueLoan).length : 0;
   const months = [...new Set(state.files.map(file => file.date.slice(0,7)))].sort().reverse();
+  const activeFiles = state.files.filter(file => !file.deleted_at);
   const summary = [
-    {label:"Registered files", count:state.files.length, filter:"", glyph:"folder"},
-    {label:"Location unassigned", count:state.files.filter(file => !file.rack).length, filter:"Unassigned", glyph:"location"},
+    {label:"Registered files", count:activeFiles.length, filter:"", glyph:"folder"},
+    {label:"Location unassigned", count:activeFiles.filter(file => !file.rack).length, filter:"Unassigned", glyph:"location"},
     {label:"Overdue returns", count:overdue, filter:"Overdue", glyph:"calendar"}
   ];
   main.innerHTML = `<div class="title-row page-heading"><div><h1>Programme files</h1><p>Manage programme records and physical files.</p></div>
@@ -232,7 +250,7 @@ function renderFiles() {
       <div class="filters register-filters">
         <label class="search-field">${icon("search")}<input id="search" type="search" placeholder="Search programme, file ID or location" aria-label="Search files"></label>
         <select id="month" aria-label="Programme month"><option value="">All months</option>${months.map(month => `<option value="${month}">${new Date(month+"-01T12:00:00").toLocaleDateString("en-IN",{month:"long",year:"numeric"})}</option>`).join("")}</select>
-        <select id="availability" aria-label="Physical availability"><option value="">All files</option>${["Available","Reserved","Checked out","Unassigned",...(admin() ? ["Overdue"] : [])].map(option => `<option>${option}</option>`).join("")}</select>
+        <select id="availability" aria-label="Physical availability"><option value="">All files</option>${["Available","Reserved","Checked out","Unassigned",...(admin() ? ["Overdue","Deleted"] : [])].map(option => `<option>${option}</option>`).join("")}</select>
       </div>
       <div id="file-list"></div>
     </section>`;
@@ -256,14 +274,15 @@ function renderFileRows() {
     const match = [file.name,file.id,file.batch,locationText(file)].join(" ").toLowerCase().includes(query);
     const filter = filters.availability;
     const available = !filter || (filter === "Unassigned" ? !file.rack : filter === "Overdue" ? overdueFiles.has(file.id) : file.availability === filter);
-    return match && file.date.startsWith(filters.month) && available;
+    const inView = filter === "Deleted" ? admin() && Boolean(file.deleted_at) : !file.deleted_at && available;
+    return match && file.date.startsWith(filters.month) && inView;
   }).sort((a,b) => b.date.localeCompare(a.date));
   $("file-list").innerHTML = records.length ? `<table><thead><tr><th scope="col">Programme</th><th scope="col">Batch</th><th scope="col">File location</th><th scope="col">Documentation</th><th scope="col" colspan="2">Physical file</th></tr></thead>
     <tbody>${records.map(file => `<tr data-record="${file.id}">
     <td class="programme-cell"><button class="link" data-file="${file.id}">${escapeHTML(file.name)}</button>
     <small>${format(file.date)} · <span class="code">${file.id}</span></small></td>
     <td data-label="Batch">${escapeHTML(file.batch)}</td><td data-label="File location">${escapeHTML(locationText(file))}</td>
-    <td data-label="Documentation">${status(file)}</td><td data-label="Physical file">${pill(file.availability,file.availability === "Available" ? "good" : "warn")}</td>
+    <td data-label="Documentation">${status(file)}</td><td data-label="Physical file">${file.deleted_at ? pill("Deleted","late") : pill(file.availability,file.availability === "Available" ? "good" : "warn")}</td>
     <td class="open-chevron">${icon("next")}</td></tr>`).join("")}</tbody></table>`
     : '<div class="empty">No programme files match this view.</div>';
   $("file-list").querySelectorAll("[data-record]").forEach(row => {
@@ -280,15 +299,28 @@ function openDialog(title, body) {
   if (!dialog.open) dialog.showModal();
 }
 function details(file) {
+  if (file.deleted_at && admin()) {
+    openDialog(file.name,`<p>This programme is in Deleted. Restore it to return it to the register.</p>
+      <form id="restore-programme"><div class="error" role="alert"></div>
+      <button class="primary" type="submit">Restore programme</button></form>`);
+    submit($("restore-programme"), () => change({action:"restore",id:file.id,version:file.version},"Programme restored."));
+    return;
+  }
   openDialog(file.name,`<p>${format(file.date)} · ${escapeHTML(file.batch)} · <span class="code">${file.id}</span></p>
     <p>${escapeHTML(locationText(file))} · ${pill(file.availability)} ${status(file)}</p>
-    <div class="actions">${admin() ? '<button class="primary" id="edit">Update programme</button><button id="print-file">Print label</button>' :
+    <div class="actions">${admin() ? '<button class="primary" id="edit">Update programme</button><button id="print-file">Print label</button><button id="delete-file" class="danger">Delete programme</button>' :
       '<button id="update-request">Request an update</button><button class="primary" id="physical-request">Request physical file</button>'}
       ${file.drive_url ? `<a class="drive-link" href="${escapeHTML(file.drive_url)}" target="_blank" rel="noopener noreferrer">Open Google Drive</a>` : ""}</div>
     <div>${file.docs.map(doc => `<div class="doc"><strong>${escapeHTML(doc.name)}</strong> ${doc.mandatory ? "" : '<small>Optional</small>'}
       <br><small>Hard copy: ${doc.hard ? "Filed" : "Missing"} · Soft copy: ${doc.soft ? "Saved" : "Missing"}</small></div>`).join("")}</div>`);
   if (admin()) {
     $("edit").onclick = () => programmeForm(file);
+    $("delete-file").onclick = () => {
+      openDialog("Delete programme",`<p>Move <strong>${escapeHTML(file.name)}</strong> to Deleted? You can restore it from the file filter.</p>
+        <form id="delete-programme"><div class="error" role="alert"></div>
+        <button class="danger" type="submit">Delete programme</button></form>`);
+      submit($("delete-programme"), () => change({action:"delete",id:file.id,version:file.version},"Programme moved to Deleted."));
+    };
     $("print-file").onclick = () => {
       $("print-label").innerHTML = `<strong>${file.id}</strong><h3>${escapeHTML(file.name)}</h3><div>${escapeHTML(locationText(file))}</div>`;
       dialog.close();
@@ -356,7 +388,7 @@ function renderRequests() {
   const records = [...state.requests].sort((a,b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || b.created - a.created);
   main.innerHTML = `<h1>${view}</h1><p>${admin() ? "Review file updates, reservations, and physical loans." : "Track your updates and physical file requests."}</p>
     ${records.length ? records.map(request => `<article class="request">
-      <div class="row"><h3>${escapeHTML(fileById(request.file)?.name)}</h3>${overdueLoan(request) ? pill("Overdue","late") : pill(request.status)}</div>
+      <div class="row"><h3>${escapeHTML(fileById(request.file)?.name ?? request.fileName ?? request.file)}</h3>${overdueLoan(request) ? pill("Overdue","late") : pill(request.status)}</div>
       <p><strong>${request.kind === "physical" ? "Physical file" : "Programme update"}</strong> · ${request.file}
       ${admin() ? " · " + escapeHTML(request.by) : ""}</p>
       ${request.pickup ? `<p>Pickup ${format(request.pickup)} · Due ${format(request.due)}</p>` : ""}
@@ -404,7 +436,7 @@ function renderReports() {
   function build() {
     if (!$("period").value) return;
     const [start,end] = reportRange();
-    const files = state.files.filter(file => file.date >= start && file.date <= end).sort((a,b) => a.date.localeCompare(b.date));
+    const files = state.files.filter(file => !file.deleted_at && file.date >= start && file.date <= end).sort((a,b) => a.date.localeCompare(b.date));
     const complete = files.filter(file => !missing(file).length).length;
     $("report").innerHTML = `<h2>${format(start)} – ${format(end)}</h2><p>${files.length} programmes · ${complete} complete · ${files.length-complete} pending · ${files.reduce((sum,file) => sum + missing(file).length,0)} missing documents</p>
       <div class="panel table-wrap"><table><thead><tr><th>Programme</th><th>Date</th><th>Batch</th><th>Status</th><th>Missing copies</th></tr></thead><tbody>

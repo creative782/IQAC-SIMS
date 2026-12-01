@@ -180,14 +180,20 @@ def find(records, ident):
 def public_state(state, email, role):
     requests = state["requests"]
     files = []
+    deleted_names = {}
     for item in state["files"]:
+        if item.get("deleted_at"):
+            deleted_names[item["id"]] = item["name"]
+            if role != "admin":
+                continue
         loan = next((r for r in requests if r["file"] == item["id"] and
                      r["status"] in {"approved", "checked out"}), None)
         files.append({**item, "availability": {"approved": "Reserved", "checked out": "Checked out"}[loan["status"]]
                       if loan else "Available"})
     return {"files": files, "user": {"email": email, "role": role},
             "activity": state["activity"] if role == "admin" else [],
-            "requests": requests if role == "admin" else [r for r in requests if r["by"] == email]}
+            "requests": [dict(r, fileName=deleted_names[r["file"]]) if r["file"] in deleted_names else r
+                         for r in requests if role == "admin" or r["by"] == email]}
 
 
 def apply(state, action, data, email, role):
@@ -207,14 +213,32 @@ def apply(state, action, data, email, role):
             label = "Registered programme"
         else:
             item = find(files, data.get("id"))
+            require(not item.get("deleted_at"), "Restore this file before updating it.", 409)
             require(data.get("version") == item["version"], "This file has changed. Reopen it and try again.", 409)
             docs = data.get("docs")
             require(isinstance(docs, list) and len(CORE) <= len(docs) <= 60, "Invalid checklist.")
             item.update(props, version=item["version"] + 1,
                         docs=[submitted_doc(doc, CORE[i] if i < len(CORE) else None) for i, doc in enumerate(docs)])
             ident, label = item["id"], "Updated programme"
+    elif action in {"delete", "restore"}:
+        item = find(files, data.get("id"))
+        ident = item["id"]
+        require(data.get("version") == item["version"], "This file has changed. Reopen it and try again.", 409)
+        if action == "delete":
+            require(not item.get("deleted_at"), "This file is already deleted.", 409)
+            require(not any(r["file"] == ident and r["status"] in {"pending", "approved", "checked out"}
+                            for r in requests), "Resolve pending requests, reservations, and loans before deleting this file.", 409)
+            item["deleted_at"] = now
+            label = "Deleted programme"
+        else:
+            require(item.get("deleted_at"), "This file is already in the register.", 409)
+            del item["deleted_at"]
+            label = "Restored programme"
+        item["version"] += 1
     elif action == "request":
-        ident = find(files, data.get("file"))["id"]
+        item = find(files, data.get("file"))
+        require(not item.get("deleted_at"), "This file is no longer available.", 404)
+        ident = item["id"]
         kind = data.get("kind")
         require(kind in ("update", "physical"), "Choose a request type.")
         request = {"id": secrets.token_hex(12), "file": ident, "kind": kind, "by": email,
@@ -406,6 +430,12 @@ def finish_passkey(db, data, digest, now, secure):
             db.execute("UPDATE passkeys SET sign_count=? WHERE id=?", (verified.new_sign_count, credential_id))
     except (WebAuthnException, ValueError, TypeError, KeyError):
         raise Problem(403, "Passkey verification failed. Start again.") from None
+    if purpose == "recover":
+        salt, password_hash = new_password(data)
+        db.execute("UPDATE users SET salt=?,password=? WHERE email=?", (salt, password_hash, email))
+        revoke_sessions(db, email)
+        audit(db, email, email, "Recovered admin password using passkey", now)
+        return {"ok": True}, session_cookie(secure=secure)
     if purpose in {"backup", "confirm"}:
         db.execute("UPDATE admin_sessions SET verified=? WHERE token=?", (now, digest))
         return {"ok": True}, None
@@ -496,7 +526,7 @@ def api(env, path, method):
             raise Problem(400, "Invalid JSON.") from None
         require(isinstance(data, dict), "Expected an object.")
     with closing(connect()) as db, db:
-        if method == "POST" and path in {"/api/signup", "/api/login", "/api/forgot", "/api/reset", "/api/passkey/finish"}:
+        if method == "POST" and path in {"/api/signup", "/api/login", "/api/forgot", "/api/reset", "/api/admin-recovery", "/api/passkey/finish"}:
             identity = data.get("email")
             throttle(db, env, path, identity.strip().lower()[:254] if isinstance(identity, str) else "", now)
         if path == "/api/signup" and method == "POST":
@@ -518,6 +548,14 @@ def api(env, path, method):
             return start_session(db, email, digest, now, secure, data.get("remember") is True)
         if path == "/api/passkey/finish" and method == "POST":
             return finish_passkey(db, data, digest, now, secure)
+        if path == "/api/admin-recovery" and method == "POST":
+            email = valid_email(data)
+            lock_register(db)
+            user = account(db, email)
+            require(user and user[0] == "admin" and not user[3] and db.execute(
+                "SELECT 1 FROM passkeys WHERE email=?", (email,)).fetchone(),
+                "A registered admin passkey is required for recovery.", 403)
+            return passkey_options(db, email, "recover", "", now), None
         if path == "/api/forgot" and method == "POST":
             email = valid_email(data)
             lock_register(db)
