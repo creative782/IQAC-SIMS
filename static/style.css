@@ -143,3 +143,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   #account{justify-items:end;gap:3px}
   #account button{min-height:32px;padding:3px 0}
 }
+
+.rack-search{flex:1;min-width:min(220px,100%)}
+.rack-group h2{margin:4px 14px 12px}
+.linked-programmes{margin-top:18px}
+.linked-file{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0;padding:12px;background:var(--blue-faint);border-radius:9px}
+#picker-status:empty{display:none}

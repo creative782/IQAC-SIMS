@@ -170,7 +170,28 @@ def submitted_doc(data, name=None):
 
 def read_state(db):
     row = db.execute("SELECT payload FROM register WHERE id=1").fetchone()
-    return json.loads(row[0]) if row else {"files": [], "requests": [], "activity": [], "next": 1}
+    state = json.loads(row[0]) if row else {"files": [], "requests": [], "activity": [], "next": 1}
+    migrate_physical_files(state)
+    return state
+
+
+def migrate_physical_files(state):
+    if "physical_files" in state:
+        return
+    physical_files = []
+    links = {}
+    for programme in state["files"]:
+        if programme.get("deleted_at"):
+            continue
+        ident = f"FILE-{len(physical_files) + 1:03}"
+        physical_files.append({"id": ident, "name": programme["name"], "rack": programme.get("rack", ""), "version": 1})
+        programme["physical_file"] = ident
+        links[programme["id"]] = ident
+    for request in state["requests"]:
+        if request["kind"] == "physical" and request["file"] in links:
+            request["physical_file"] = links[request["file"]]
+    state["physical_files"] = physical_files
+    state["next_physical"] = len(physical_files) + 1
 
 
 def write_state(db, state):
@@ -186,21 +207,30 @@ def find(records, ident):
 
 def public_state(state, email, role):
     requests = state["requests"]
-    files = []
-    deleted_names = {}
-    for item in state["files"]:
-        if item.get("deleted_at"):
-            deleted_names[item["id"]] = item["name"]
-            if role != "admin":
-                continue
-        loan = next((r for r in requests if r["file"] == item["id"] and
-                     r["status"] in {"approved", "checked out"}), None)
-        files.append({**item, "availability": {"approved": "Reserved", "checked out": "Checked out"}[loan["status"]]
-                      if loan else "Available"})
-    return {"files": files, "user": {"email": email, "role": role},
-            "activity": state["activity"] if role == "admin" else [],
-            "requests": [dict(r, fileName=deleted_names[r["file"]]) if r["file"] in deleted_names else r
-                         for r in requests if role == "admin" or r["by"] == email]}
+    active = {r["physical_file"]: r["status"] for r in requests
+              if r.get("physical_file") and r["status"] in {"approved", "checked out"}}
+    availabilities = {"approved": "Reserved", "checked out": "Checked out"}
+    physical_files = {file["id"]: {**file, "availability": availabilities.get(active.get(file["id"]), "Available")}
+                      for file in state["physical_files"]}
+    programmes = {item["id"]: item for item in state["files"]}
+    visible = []
+    for item in programmes.values():
+        if item.get("deleted_at") and role != "admin":
+            continue
+        linked = physical_files.get(item.get("physical_file"))
+        visible.append({**item, "rack": linked["rack"] if linked else "",
+                        "availability": linked["availability"] if linked else "Unlinked"})
+    request_views = []
+    for request in requests:
+        if role != "admin" and request["by"] != email:
+            continue
+        linked = physical_files.get(request.get("physical_file"))
+        programme = programmes.get(request["file"])
+        name = linked["name"] if linked else programme["name"] if programme else ""
+        request_views.append({**request, "fileName": name})
+    return {"files": visible, "physical_files": list(physical_files.values()),
+            "user": {"email": email, "role": role}, "requests": request_views,
+            "activity": state["activity"] if role == "admin" else []}
 
 
 def programme_key(programme):
@@ -219,12 +249,29 @@ def check_duplicate(files, props, current, confirmed):
 
 
 def apply(state, action, data, email, role):
-    files, requests = state["files"], state["requests"]
+    migrate_physical_files(state)
+    files, requests, physical_files = state["files"], state["requests"], state["physical_files"]
     require(role == ("faculty" if action == "request" else "admin"), "Your role cannot perform this action.", 403)
     now = int(time.time())
-    if action in {"register", "update"}:
-        props = {"name": field(data, "name"), "date": calendar_date(data, "date"), "batch": field(data, "batch"),
-                 "rack": field(data, "rack", 40, False)}
+    if action in {"register_file", "update_file"}:
+        props = {"name": field(data, "name"), "rack": field(data, "rack", 40)}
+        if action == "register_file":
+            ident = f"FILE-{state['next_physical']:03}"
+            state["next_physical"] += 1
+            physical_files.append({"id": ident, **props, "version": 1})
+            label = "Registered physical file"
+        else:
+            item = find(physical_files, data.get("id"))
+            require(data.get("version") == item["version"], "This file has changed. Reopen it and try again.", 409)
+            item.update(props, version=item["version"] + 1)
+            ident, label = item["id"], "Updated physical file"
+    elif action in {"register", "update"}:
+        props = {"name": field(data, "name"), "date": calendar_date(data, "date"), "batch": field(data, "batch")}
+        if "physical_file" in data:
+            link = field(data, "physical_file", 50, False)
+            if link:
+                find(physical_files, link)
+            props["physical_file"] = link or None
         if "drive_url" in data:
             props["drive_url"] = drive_url(data)
         if action == "register":
@@ -260,14 +307,23 @@ def apply(state, action, data, email, role):
             label = "Restored programme"
         item["version"] += 1
     elif action == "request":
-        item = find(files, data.get("file"))
-        require(not item.get("deleted_at"), "This file is no longer available.", 404)
-        ident = item["id"]
         kind = data.get("kind")
         require(kind in ("update", "physical"), "Choose a request type.")
-        request = {"id": secrets.token_hex(12), "file": ident, "kind": kind, "by": email,
+        programme_id = field(data, "file", 50, kind == "update")
+        programme = find(files, programme_id) if programme_id else None
+        require(not programme or not programme.get("deleted_at"), "This programme is no longer available.", 404)
+        request = {"id": secrets.token_hex(12), "file": programme_id or None, "kind": kind, "by": email,
                    "note": field(data, "note", 1000), "status": "pending", "created": now, "reply": ""}
+        ident = programme_id
         if kind == "physical":
+            physical_id = field(data, "physical_file", 50, False)
+            if programme:
+                current = programme.get("physical_file")
+                require(current and (not physical_id or physical_id == current),
+                        "This programme’s linked file has changed. Reopen it to request the current file.", 409)
+                physical_id = current
+            ident = find(physical_files, physical_id)["id"]
+            request["physical_file"] = ident
             request["pickup"] = calendar_date(data, "pickup")
             request["due"] = calendar_date(data, "due")
             require(request["due"] >= request["pickup"], "Return date must be on or after pickup.")
@@ -278,11 +334,11 @@ def apply(state, action, data, email, role):
         target = field(data, "status", 30)
         require(target in TRANSITIONS[request["kind"]].get(request["status"], set()), "This request has changed.", 409)
         if target == "approved":
-            require(not any(r["file"] == request["file"] and r["status"] in {"approved", "checked out"}
+            require(not any(r.get("physical_file") == request.get("physical_file") and r["status"] in {"approved", "checked out"}
                             for r in requests), "This file already has an active reservation or loan.", 409)
         reply = field(data, "reply", 1000, False)
         request.update(status=target, reply=reply or request["reply"], updated=now)
-        ident, label = request["file"], f"Request {target}"
+        ident, label = request.get("physical_file") or request["file"], f"Request {target}"
     else:
         raise Problem(404, "Action not found.")
     state["activity"].append({"file": ident, "by": email, "action": label, "time": now})
@@ -534,14 +590,14 @@ def manage_account(db, actor, data, now, digest):
     return payload
 
 
-def send_loan_reminder(loan, programme, sender, api_key):
+def send_loan_reminder(loan, physical_file, sender, api_key):
     due_date = date.fromisoformat(loan["due"])
     origin, _ = passkey_origin()
     content = {
         "from": sender,
         "to": [loan["by"]],
-        "subject": f"IQAC SIMS return reminder • {programme['id']}",
-        "text": (f"The physical file for {programme['name']} ({programme['id']}) is due back "
+        "subject": f"IQAC SIMS return reminder • {physical_file['id']}",
+        "text": (f"The physical file {physical_file['name']} ({physical_file['id']}) is due back "
                  f"on {due_date.strftime('%d %b %Y')}. Please return it to IQAC by that date.\n\n"
                  f"View your requests at {origin}.")
     }
@@ -566,14 +622,14 @@ def loan_reminders(env):
     due = (datetime.now(INDIA_TIME).date() + timedelta(days=1)).isoformat()
     with closing(connect()) as db, db:
         state = read_state(db)
-        programmes = {p["id"]: p for p in state["files"] if not p.get("deleted_at")}
+        physical_files = {file["id"]: file for file in state["physical_files"]}
         sent = {row[0] for row in db.execute("SELECT loan_id FROM sent_loan_reminders WHERE due=?", (due,)).fetchall()}
     candidates = [loan for loan in state["requests"] if loan["kind"] == "physical" and loan["status"] == "checked out"
-                  and loan.get("due") == due and loan["file"] in programmes and loan["id"] not in sent]
+                  and loan.get("due") == due and loan.get("physical_file") in physical_files and loan["id"] not in sent]
     success = failures = 0
     for loan in candidates:
         try:
-            send_loan_reminder(loan, programmes[loan["file"]], sender, api_key)
+            send_loan_reminder(loan, physical_files[loan["physical_file"]], sender, api_key)
         except (URLError, TimeoutError, ValueError):
             failures += 1
         else:

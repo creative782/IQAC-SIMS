@@ -59,3 +59,9 @@ Add these Vercel **Production** environment variables and redeploy:
 - `IQAC_REMINDER_FROM`: a sender address on your verified Resend domain, for example `IQAC SIMS <iqac@example.edu>`.
 
 Check the production cron logs after the first scheduled run. A 503 means sending configuration is missing. A 502 indicates one or more provider errors. If needed, rerun the job on the same day. The delivery log and per-loan idempotency key protect successful reminders from repeats.
+
+## Physical files and programmes
+
+Use **Racks → Register file** to assign a physical file label and rack. In **Programmes → Add programme**, choose that file or leave the programme unlinked. A physical file can contain multiple programmes. Loans, printed labels, and return reminders use the physical file ID. Documentation checklists, Drive links, and reports use the programme ID.
+
+On upgrade, each existing active programme receives a separate physical file with its old rack assignment. Existing loans and reservations are carried over to those files. Previously deleted programmes retain their request history and can be linked to a file if restored. Existing active programmes can be relinked to a shared physical file without transferring any old loans or requests.
