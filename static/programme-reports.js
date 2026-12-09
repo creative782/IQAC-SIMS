@@ -59,20 +59,6 @@ async function reportUpload(programme, kind, file) {
   return result;
 }
 
-function reportNotes() {
-  const notes = (id) => $(id).value.trim().split(/\n+/).map(line => line.replace(/^\s*[•-]\s+/, "").trim()).filter(Boolean);
-  const finish = piece => /[.!?]$/.test(piece) ? piece : piece + ".";
-  const objective = notes("objective-notes").map(finish).join(" ");
-  const outcome = notes("outcome-notes").map(finish).join(" ");
-  const profile = notes("profile-notes").map(finish).join(" ");
-  const summary = notes("summary-notes").map(finish).join(" ");
-  return {
-    objective_outcome: [objective && "Objective: " + objective,outcome && "Expected outcome: " + outcome].filter(Boolean).join("\n"),
-    resource_profile: $("no-resource").checked ? "Not applicable" : profile,
-    summary
-  };
-}
-
 function reportTextField(label, key, fields) {
   return `<label>${label}<textarea name="${key}" rows="4" maxlength="5000">${escapeHTML(fields[key])}</textarea></label>`;
 }
@@ -98,15 +84,6 @@ function editProgrammeReport(programme, report, draft) {
           ${field("Number of participants","participants",fields.participants,"text",false)}
           ${field("Event type","event_type",fields.event_type,"text",false)}
         </div>
-        <details class="report-quick-notes"><summary>Draft from quick notes</summary>
-          <p>Enter the facts you know. Review the drafted wording below.</p>
-          <label>Why was the programme held?<textarea id="objective-notes" rows="2"></textarea></label>
-          <label>What were participants expected to learn?<textarea id="outcome-notes" rows="2"></textarea></label>
-          <label>Resource person’s name, role and organisation<textarea id="profile-notes" rows="2"></textarea></label>
-          <label class="inline"><input type="checkbox" id="no-resource"> Resource person not applicable</label>
-          <label>What happened during the event?<textarea id="summary-notes" rows="2"></textarea></label>
-          <button type="button" id="apply-report-notes">Draft report text</button>
-        </details>
         ${reportTextField("Objective & Expected Outcome","objective_outcome",fields)}
         ${reportTextField("Profile of the Resource Person","resource_profile",fields)}
         ${reportTextField("Brief Summary of the Event","summary",fields)}
@@ -167,12 +144,6 @@ function editProgrammeReport(programme, report, draft) {
     });
   }
   reportAssetKinds.forEach(renderAttachments);
-  $("apply-report-notes").onclick = () => {
-    for (const [key,value] of Object.entries(reportNotes())) {
-      if (value) form.elements[key].value = value;
-    }
-    hidePreview();
-  };
 
   async function saveDraft() {
     const selectedMode = mode.value;
