@@ -2,7 +2,7 @@
 name = "iqac-sims"
 version = "0.3.0"
 requires-python = ">=3.11"
-dependencies = ["Flask>=3.1,<4", "psycopg[binary]>=3.2,<4", "webauthn>=2.2,<3"]
+dependencies = ["Flask>=3.1,<4", "psycopg[binary]>=3.2,<4", "webauthn>=2.2,<3", "vercel>=0.13.4,<0.14", "python-docx>=1.2,<2", "Pillow>=11,<13", "pypdf>=6,<7"]
 
 [tool.vercel]
 entrypoint = "index:app"

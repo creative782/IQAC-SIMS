@@ -65,3 +65,12 @@ Check the production cron logs after the first scheduled run. A 503 means sendin
 Use **Racks → Register file** to assign a physical file label and rack. In **Programmes → Add programme**, choose that file or leave the programme unlinked. A physical file can contain multiple programmes. Loans, printed labels, and return reminders use the physical file ID. Documentation checklists, Drive links, and reports use the programme ID.
 
 On upgrade, each existing active programme receives a separate physical file with its old rack assignment. Existing loans and reservations are carried over to those files. Previously deleted programmes retain their request history and can be linked to a file if restored. Existing active programmes can be relinked to a shared physical file without transferring any old loans or requests.
+
+## Programme reports
+
+Open a programme and select **Manage report**. The admin can create from the supplied A4 Word template or upload an existing DOCX/PDF, save a private draft, prepare a PDF preview, and explicitly approve the preview before publishing. Faculty can view and download the published PDF. An uploaded PDF can be paired with a matching Word file. Published reports stay visible during revisions.
+
+- Create a **private** Vercel Blob store and connect it to the IQAC SIMS project in Production. The project needs the store's `BLOB_READ_WRITE_TOKEN`. Report binaries use that store. The database holds report references and publication records.
+- For automatic Word-to-PDF conversion, connect an authenticated Gotenberg service. Set `IQAC_REPORT_CONVERTER_URL` to its HTTPS base URL and `IQAC_REPORT_CONVERTER_AUTH` to its complete Authorization header value. The service needs a LibreOffice conversion route at `/forms/libreoffice/convert`. Only configure a service approved to process institutional reports and photos. PDF uploads can be reviewed and published without the converter.
+- Redeploy after setting the Production variables. Uploads are limited to 4 MB per attachment and eight geo-tagged photos. Images can be JPG or PNG. Finished reports use the template's page setup.
+- For local testing, set `IQAC_REPORT_LOCAL_DIR` to a writable directory outside the source tree and install LibreOffice so `soffice` is on the PATH. Production always uses private Blob storage.

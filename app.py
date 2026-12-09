@@ -13,9 +13,11 @@ from getpass import getpass
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import make_server
+
+import report_documents
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.getenv("IQAC_DB", ROOT / "data/iqac.sqlite3"))
@@ -96,6 +98,10 @@ def setup_tables(db, binary_type):
 
     db.execute("CREATE TABLE IF NOT EXISTS sent_loan_reminders (loan_id TEXT NOT NULL, due TEXT NOT NULL, "
                "sent_at BIGINT NOT NULL, PRIMARY KEY(loan_id,due))")
+
+    db.execute("CREATE TABLE IF NOT EXISTS programme_reports (programme TEXT PRIMARY KEY, draft TEXT, published TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS report_assets (id TEXT PRIMARY KEY, programme TEXT NOT NULL, "
+               "kind TEXT NOT NULL, object_path TEXT NOT NULL, file_name TEXT NOT NULL, uploaded BIGINT NOT NULL)")
 
 
 def lock_register(db):
@@ -644,6 +650,197 @@ def loan_reminders(env):
     return {"sent": success, "due": due}
 
 
+REPORT_FIELDS = ("venue", "participants", "event_type", "objective_outcome", "resource_profile", "summary")
+REPORT_TYPES = {"poster", "photo", "word", "pdf"}
+
+
+def report_versions(db, programme_id):
+    row = db.execute("SELECT draft,published FROM programme_reports WHERE programme=?", (programme_id,)).fetchone()
+    return tuple(json.loads(value) if value else None for value in row) if row else (None, None)
+
+
+def report_assets(db, programme_id, ids):
+    result = {}
+    for kind, values in ids.items():
+        for ident in values:
+            row = db.execute("SELECT object_path,file_name FROM report_assets WHERE id=? AND programme=? AND kind=?",
+                             (ident, programme_id, kind)).fetchone()
+            require(row, "An attachment is unavailable. Upload it again.", 400)
+            result[ident] = {"path": row[0], "name": row[1]}
+    return result
+
+
+def report_view(db, programme_id, draft, published, role):
+    result = {"published": {"version": published["revision"], "time": published["published_at"],
+                           "word": bool(published["outputs"].get("word"))} if published else None}
+    if role == "admin":
+        result.update(storageReady=report_documents.storage_ready(), converterReady=report_documents.converter_ready())
+        for name, source in (("draft", draft), ("source", published)):
+            if not source:
+                result[name] = None
+                continue
+            assets = report_assets(db, programme_id, source["assets"])
+            result[name] = {"revision": source["revision"], "mode": source["mode"],
+                            "fields": source["fields"], "preview": bool(source["outputs"].get("pdf")),
+                            "word": bool(source["outputs"].get("word")),
+                            "assets": {kind: [{"id": key, "name": assets[key]["name"]} for key in values]
+                                       for kind, values in source["assets"].items()}}
+    return result
+
+
+def save_report_version(db, programme_id, draft, published):
+    db.execute("INSERT INTO programme_reports VALUES(?,?,?) ON CONFLICT(programme) DO UPDATE SET "
+               "draft=excluded.draft,published=excluded.published",
+               (programme_id, json.dumps(draft) if draft else None, json.dumps(published) if published else None))
+
+
+def report_draft(data):
+    mode = field(data, "mode", 20)
+    require(mode in {"template", "upload"}, "Choose how to create the report.")
+    raw_fields = data.get("fields", {})
+    require(isinstance(raw_fields, dict), "Report text is invalid.")
+    values = {key: field(raw_fields, key, 5000 if key in REPORT_FIELDS[3:] else 150, False) for key in REPORT_FIELDS}
+    attached = data.get("assets", {})
+    require(isinstance(attached, dict), "Report attachments are invalid.")
+    assets = {}
+    for kind in sorted(REPORT_TYPES):
+        uploads = attached.get(kind, [])
+        require(isinstance(uploads, list) and len(uploads) <= (8 if kind == "photo" else 1)
+                and all(isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{32}", ident) for ident in uploads)
+                and len(set(uploads)) == len(uploads), "Invalid report attachments.")
+        if uploads and kind in ({"poster", "photo"} if mode == "template" else {"word", "pdf"}):
+            assets[kind] = uploads
+    return {"mode": mode, "fields": values, "assets": assets, "outputs": {}, "revision": secrets.token_hex(16)}
+
+
+def generate_report(programme, draft, assets):
+    linked = draft["assets"]
+
+    def source(kind):
+        return [assets[ident]["path"] for ident in linked.get(kind, [])]
+
+    if draft["mode"] == "template":
+        require(source("poster") and source("photo"), "Attach an event poster and at least one geo-tagged photo.")
+        word = report_documents.build_word(programme, draft["fields"], report_documents.get(source("poster")[0]),
+                                           [report_documents.get(path) for path in source("photo")])
+        pdf = report_documents.to_pdf(word)
+        prefix = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}"
+        return {"word": report_documents.store(prefix + ".docx", word, report_documents.WORD),
+                "pdf": report_documents.store(prefix + ".pdf", pdf, report_documents.PDF)}
+    words, pdfs = source("word"), source("pdf")
+    require(words or pdfs, "Attach a Word or PDF report.")
+    if not pdfs:
+        content = report_documents.to_pdf(report_documents.get(words[0]))
+        key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.pdf"
+        pdfs = [report_documents.store(key, content, report_documents.PDF)]
+    return {"pdf": pdfs[0], "word": words[0] if words else None}
+
+
+def programme_report_api(db, env, path, method, data, email, role, digest, now):
+    match = re.fullmatch(r"/api/programme-report/(IQAC-\d+)(?:/([a-z]+)(?:/([a-z]+))?)?", path)
+    require(match, "Report page not found.", 404)
+    programme_id, action, kind = match.groups()
+    programme = find(read_state(db)["files"], programme_id)
+    require(not programme.get("deleted_at"), "Programme not found.", 404)
+    draft, published = report_versions(db, programme_id)
+    if method == "GET" and action is None:
+        return report_view(db, programme_id, draft, published, role)
+    if method == "GET" and action in {"draft", "published", "download"}:
+        require(action != "draft" and kind == "pdf" or role == "admin", "Admin access required.", 403)
+        version = draft if action == "draft" else published
+        require(kind in {"pdf", "word"} and version and version["outputs"].get(kind), "Report file not found.", 404)
+        parameters = parse_qs(env.get("QUERY_STRING", ""))
+        if "v" in parameters:
+            require(parameters["v"] == [version["revision"]], "The report version has changed. Reopen it.", 409)
+        name = f"{programme_id}-programme-report" + (".pdf" if kind == "pdf" else ".docx")
+        return ReportFile(version["outputs"][kind], report_documents.PDF if kind == "pdf" else report_documents.WORD,
+                          name, kind == "word" or action == "download" or parameters.get("download") == ["1"])
+    require(method == "POST" and role == "admin", "Admin access required.", 403)
+    if action == "upload":
+        require(kind in REPORT_TYPES, "Unsupported report attachment.", 400)
+        require(report_documents.storage_ready(), "Connect private report storage first.", 503)
+        require(env.get("CONTENT_TYPE") == "application/octet-stream", "Expected a file upload.", 415)
+        try:
+            length = int(env.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            length = 0
+        require(0 < length <= report_documents.MAX_UPLOAD, "Choose a file up to 4 MB.", 413)
+        content = env["wsgi.input"].read(length)
+        require(len(content) == length, "The upload was incomplete. Try again.", 400)
+        mime = report_documents.upload_type(kind, content)
+        ident = secrets.token_hex(16)
+        name = unquote(env.get("HTTP_X_REPORT_FILENAME", "attachment"))[:180]
+        name = re.sub(r"[\x00-\x1f\x7f/\\]", "_", name)
+        suffix = {"image/jpeg": ".jpg", "image/png": ".png", report_documents.WORD: ".docx", report_documents.PDF: ".pdf"}[mime]
+        stored = report_documents.store(f"programme-reports/{programme_id}/uploads/{ident}{suffix}", content, mime)
+        lock_register(db)
+        require_current_access(db, email, role, now, digest)
+        require(not find(read_state(db)["files"], programme_id).get("deleted_at"), "Programme not found.", 404)
+        db.execute("INSERT INTO report_assets VALUES(?,?,?,?,?,?)", (ident, programme_id, kind, stored, name, now))
+        return {"id": ident, "name": name}
+
+    require(action in {"save", "generate", "publish"}, "Report action not found.", 404)
+    expected = field(data, "revision", 64, False)
+    require(expected == (draft["revision"] if draft else ""), "The draft changed. Reopen it and try again.", 409)
+    if action == "generate":
+        require(draft, "Save a draft first.")
+        outputs = generate_report(programme, draft, report_assets(db, programme_id, draft["assets"]))
+    lock_register(db)
+    require_current_access(db, email, role, now, digest)
+    current_programme = find(read_state(db)["files"], programme_id)
+    require(not current_programme.get("deleted_at"), "Programme not found.", 404)
+    draft, published = report_versions(db, programme_id)
+    require(expected == (draft["revision"] if draft else ""), "The draft changed. Reopen it and try again.", 409)
+    if action == "save":
+        candidate = report_draft(data)
+        report_assets(db, programme_id, candidate["assets"])
+        if not draft or any(candidate[key] != draft[key] for key in ("mode", "fields", "assets")):
+            draft = candidate
+    elif action == "generate":
+        require(current_programme["version"] == programme["version"],
+                "Programme details changed. Generate the preview again.", 409)
+        draft.update(outputs=outputs, revision=secrets.token_hex(16), programme_version=programme["version"])
+    else:
+        require(draft and draft["outputs"].get("pdf") and data.get("reviewed") is True,
+                "Generate and review the PDF before publishing.")
+        require(draft.get("programme_version") == current_programme["version"],
+                "Programme details changed. Generate the preview again before publishing.", 409)
+        published = {**draft, "published_at": now, "published_by": email}
+        draft = None
+        register = read_state(db)
+        register["activity"].append({"file": programme_id, "by": email, "action": "Published programme report", "time": now})
+        write_state(db, register)
+    save_report_version(db, programme_id, draft, published)
+    return report_view(db, programme_id, draft, published, role)
+
+
+class ReportFile:
+    def __init__(self, path, mime, name, download):
+        self.path = path
+        self.mime = mime
+        self.name = name
+        self.download = download
+
+    def serve(self, start_response):
+        chunks = report_documents.iter_content(self.path)
+        prefix = next(chunks, b"")
+        disposition = "attachment" if self.download else "inline"
+        start_response("200 OK", [("Content-Type", self.mime),
+                                 ("Content-Disposition", f'{disposition}; filename="{self.name}"'),
+                                 ("Cache-Control", "private, no-store"), ("X-Content-Type-Options", "nosniff"),
+                                 ("Content-Security-Policy", "frame-ancestors 'self'"),
+                                 ("Referrer-Policy", "no-referrer")])
+
+        def stream():
+            try:
+                yield prefix
+                yield from chunks
+            finally:
+                chunks.close()
+
+        return stream()
+
+
 def api(env, path, method):
     if path == "/api/cron/loan-reminders" and method == "GET":
         return loan_reminders(env), None
@@ -652,7 +849,8 @@ def api(env, path, method):
     digest = token_digest(token.value) if token else ""
     now = int(time.time())
     data = {}
-    if method == "POST":
+    upload = bool(re.fullmatch(r"/api/programme-report/IQAC-\d+/upload/[a-z]+", path))
+    if method == "POST" and not upload:
         require(env.get("CONTENT_TYPE", "").partition(";")[0] == "application/json", "Expected JSON.", 415)
         length = int(env.get("CONTENT_LENGTH") or 0)
         require(0 < length <= 512_000, "Invalid request size.", 413)
@@ -721,6 +919,8 @@ def api(env, path, method):
                           (digest, now)).fetchone()
         require(user, "Sign in to continue.", 401)
         email, role, verified = user
+        if path.startswith("/api/programme-report/"):
+            return programme_report_api(db, env, path, method, data, email, role, digest, now), None
         if path == "/api/logout" and method == "POST":
             db.execute("DELETE FROM passkey_challenges WHERE session_token=?", (digest,))
             db.execute("DELETE FROM admin_sessions WHERE token=?", (digest,))
@@ -760,16 +960,19 @@ def application(env, start_response):
     try:
         if path.startswith("/api/"):
             payload, cookie = api(env, path, method)
+            if isinstance(payload, ReportFile):
+                return payload.serve(start_response)
             body = json.dumps(payload).encode()
         else:
             assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                       "/style.css": ("style.css", "text/css"),
+                      "/programme-reports.js": ("programme-reports.js", "text/javascript"),
                       "/sims-logo.webp": ("sims-logo.webp", "image/webp")}
             require(path in assets and method == "GET", "Page not found.", 404)
             filename, mime = assets[path]
             body = (ROOT / "static" / filename).read_bytes()
             kind = mime if mime.startswith("image/") else mime + "; charset=utf-8"
-    except Problem as error:
+    except (Problem, report_documents.ReportError) as error:
         status = error.status
         payload = {"error": error.message}
         if error.code:

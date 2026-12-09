@@ -149,3 +149,15 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .linked-programmes{margin-top:18px}
 .linked-file{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0;padding:12px;background:var(--blue-faint);border-radius:9px}
 #picker-status:empty{display:none}
+
+.programme-report-entry,.report-review{margin:18px 0;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--blue-faint)}
+.report-summary{margin-top:12px}
+.report-message{font-size:13px;margin-top:12px}
+.report-fields,.report-quick-notes{display:grid;gap:12px}
+.report-quick-notes{padding:10px;border:1px solid var(--line);border-radius:8px}
+.report-quick-notes summary{cursor:pointer;font-weight:650}
+.report-quick-notes label,.report-quick-notes button{margin-top:8px}
+.report-assets{list-style:none;padding:0;margin:0}
+.report-assets li{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;overflow-wrap:anywhere}
+.report-assets button{min-height:32px;padding:4px 8px}
+.report-pdf{display:block;width:100%;height:min(54vh,520px);background:white;border:1px solid var(--line);margin:10px 0;border-radius:8px}

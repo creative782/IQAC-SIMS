@@ -436,8 +436,10 @@ function details(file) {
     <div class="actions">${admin() ? '<button class="primary" id="edit">Update programme</button><button id="delete-file" class="danger">Delete programme</button>' :
       `<button id="update-request">Request an update</button>${linked ? '<button class="primary" id="physical-request">Request physical file</button>' : ""}`}
       ${file.drive_url ? `<a class="drive-link" href="${escapeHTML(file.drive_url)}" target="_blank" rel="noopener noreferrer">Open Google Drive</a>` : ""}</div>
+    <section class="programme-report-entry"><h3>Programme report</h3><button id="programme-report" type="button">${admin() ? "Manage report" : "View report"}</button></section>
     <div>${file.docs.map(doc => `<div class="doc"><strong>${escapeHTML(doc.name)}</strong> ${doc.mandatory ? "" : '<small>Optional</small>'}
       <br><small>Hard copy: ${doc.hard ? "Filed" : "Missing"} · Soft copy: ${doc.soft ? "Saved" : "Missing"}</small></div>`).join("")}</div>`);
+  $("programme-report").onclick = () => showProgrammeReport(file);
   if (linked) $("open-linked").onclick = () => physicalDetails(linked);
   if (admin()) {
     $("edit").onclick = () => programmeForm(file);

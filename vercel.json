@@ -2,7 +2,7 @@
   "framework": "flask",
   "functions": {
     "index.py": {
-      "includeFiles": "static/**",
+      "includeFiles": "{static/**,report_templates/**}",
       "maxDuration": 120
     }
   },
