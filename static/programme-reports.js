@@ -38,7 +38,7 @@ function renderProgrammeReport(programme, report, panel) {
         ${published ? '<button id="revise-report">Start revision</button>' : ""}`}
     </div>
     ${!report.storageReady ? '<p class="report-message">Connect private report storage before uploading attachments.</p>' : ""}
-    ${!report.converterReady ? '<p class="report-message">Word-to-PDF conversion needs setup. You can upload a PDF directly.</p>' : ""}` : ""}`;
+    ${!report.converterReady ? '<p class="report-message">Automatic PDF conversion needs setup. You can download the Word draft and attach a PDF exported from Word.</p>' : ""}` : ""}`;
   if (!admin()) return;
   if (draft) $("resume-report").onclick = () => editProgrammeReport(programme,report,draft);
   else {
@@ -113,26 +113,31 @@ function editProgrammeReport(programme, report, draft) {
       </div>
       <div id="report-upload-fields" class="report-fields">
         ${uploader("Word report (editable copy)","word",".docx")}
-        ${uploader("PDF report (printable copy)","pdf",".pdf")}
-        <p>Attach Word, PDF, or both. When attaching both, check that they are matching versions.</p>
       </div>
+      ${uploader("Matching PDF report (optional)","pdf",".pdf")}
+      <p>Attach a PDF if you already have one. Without automatic conversion, prepare the Word draft, save it as PDF in Word, and attach it here.</p>
       <small>Up to 4 MB per attachment.</small>
       <div class="error" role="alert"></div>
       <div class="actions">
         <button type="submit" id="save-report-draft">Save draft</button>
+        <button type="button" id="prepare-word-report">Prepare Word draft</button>
         <button type="button" class="primary" id="generate-report-preview">Prepare PDF preview</button>
       </div>
     </form>
+    <div id="report-word-download" class="actions" hidden></div>
     <section id="report-review" class="report-review" hidden></section>`);
   const form = $("report-draft-form");
   const review = $("report-review");
+  const wordDownload = $("report-word-download");
   const mode = $("report-mode");
   const saveButton = $("save-report-draft");
   const generateButton = $("generate-report-preview");
+  const wordButton = $("prepare-word-report");
   let busy = false;
   mode.value = draft.mode;
   function hidePreview() {
     review.hidden = true;
+    wordDownload.hidden = true;
   }
   function showMode() {
     $("report-template-fields").hidden = mode.value !== "template";
@@ -172,7 +177,7 @@ function editProgrammeReport(programme, report, draft) {
   async function saveDraft() {
     const selectedMode = mode.value;
     const values = Object.fromEntries(new FormData(form));
-    const active = selectedMode === "template" ? ["poster","photo"] : ["word","pdf"];
+    const active = selectedMode === "template" ? ["poster","photo","pdf"] : ["word","pdf"];
     for (const kind of active) {
       const control = $("report-upload-" + kind);
       const selected = [...control.files];
@@ -193,12 +198,14 @@ function editProgrammeReport(programme, report, draft) {
   }
 
   function showReview(result) {
-    if (!result.preview) return hidePreview();
+    wordDownload.hidden = !result.word;
+    wordDownload.innerHTML = result.word ? `<a class="drive-link" href="${reportDocumentLink(programme,"draft","word",result.revision,true)}">Download Word draft</a>` : "";
+    review.hidden = !result.preview;
+    if (!result.preview) return;
     const preview = reportDocumentLink(programme,"draft","pdf",result.revision);
     review.hidden = false;
     review.innerHTML = `<h3>Review PDF before publishing</h3><div class="actions">
       <a class="drive-link" href="${preview}" target="_blank" rel="noopener">Open PDF preview</a>
-      ${result.word ? `<a class="drive-link" href="${reportDocumentLink(programme,"draft","word",result.revision,true)}">Download Word</a>` : ""}
       </div>
       <iframe class="report-pdf" title="Programme report PDF preview" src="${preview}"></iframe>
       <form id="publish-report-form">
@@ -212,37 +219,39 @@ function editProgrammeReport(programme, report, draft) {
     });
   }
 
-  async function run(generate) {
+  async function run(operation) {
     if (busy) return;
     busy = true;
     const errorBox = form.querySelector(".error");
     errorBox.textContent = "";
     hidePreview();
-    saveButton.disabled = generateButton.disabled = true;
-    const busyButton = generate ? generateButton : saveButton;
+    saveButton.disabled = generateButton.disabled = wordButton.disabled = true;
+    const busyButton = operation === "generate" ? generateButton : operation === "prepareword" ? wordButton : saveButton;
     const text = busyButton.textContent;
     try {
       busyButton.textContent = "Saving draft…";
       let result = await saveDraft();
-      if (generate) {
-        busyButton.textContent = "Preparing PDF…";
-        result = (await api(reportApi(programme,"generate"),{revision})).draft;
+      if (operation !== "save") {
+        busyButton.textContent = operation === "generate" ? "Preparing PDF…" : "Preparing Word…";
+        result = (await api(reportApi(programme,operation),{revision})).draft;
         revision = result.revision;
       }
       if (form.isConnected && dialog.open) {
         showReview(result);
-        if (generate) review.scrollIntoView({block:"nearest"});
-        notice(generate ? "PDF ready for review." : "Private draft saved.");
+        if (operation === "generate") review.scrollIntoView({block:"nearest"});
+        if (operation === "prepareword") wordDownload.scrollIntoView({block:"nearest"});
+        notice({generate:"PDF ready for review.",prepareword:"Word draft ready to download.",save:"Private draft saved."}[operation]);
       }
     } catch (error) {
       errorBox.textContent = error.message;
     } finally {
       busy = false;
-      saveButton.disabled = generateButton.disabled = false;
+      saveButton.disabled = generateButton.disabled = wordButton.disabled = false;
       busyButton.textContent = text;
     }
   }
-  form.onsubmit = event => {event.preventDefault(); if (form.reportValidity()) run(false);};
-  generateButton.onclick = () => {if (form.reportValidity()) run(true);};
-  if (draft.preview) showReview(draft);
+  form.onsubmit = event => {event.preventDefault(); if (form.reportValidity()) run("save");};
+  generateButton.onclick = () => {if (form.reportValidity()) run("generate");};
+  wordButton.onclick = () => {if (form.reportValidity()) run("prepareword");};
+  if (draft.preview || draft.word) showReview(draft);
 }

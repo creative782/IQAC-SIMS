@@ -708,32 +708,41 @@ def report_draft(data):
         require(isinstance(uploads, list) and len(uploads) <= (8 if kind == "photo" else 1)
                 and all(isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{32}", ident) for ident in uploads)
                 and len(set(uploads)) == len(uploads), "Invalid report attachments.")
-        if uploads and kind in ({"poster", "photo"} if mode == "template" else {"word", "pdf"}):
+        if uploads and kind in ({"poster", "photo", "pdf"} if mode == "template" else {"word", "pdf"}):
             assets[kind] = uploads
     return {"mode": mode, "fields": values, "assets": assets, "outputs": {}, "revision": secrets.token_hex(16)}
 
 
+def report_source(draft, assets, kind):
+    return [assets[ident]["path"] for ident in draft["assets"].get(kind, [])]
+
+
+def prepare_word_report(programme, draft, assets):
+    if draft["mode"] == "upload":
+        return next(iter(report_source(draft, assets, "word")), None)
+    if draft.get("programme_version") == programme["version"] and draft["outputs"].get("word"):
+        return draft["outputs"]["word"]
+    posters, photos = (report_source(draft, assets, kind) for kind in ("poster", "photo"))
+    require(posters and photos, "Attach an event poster and at least one geo-tagged photo.")
+    word = report_documents.build_word(programme, draft["fields"], report_documents.get(posters[0]),
+                                       [report_documents.get(path) for path in photos])
+    key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.docx"
+    return report_documents.store(key, word, report_documents.WORD)
+
+
 def generate_report(programme, draft, assets):
-    linked = draft["assets"]
-
-    def source(kind):
-        return [assets[ident]["path"] for ident in linked.get(kind, [])]
-
-    if draft["mode"] == "template":
-        require(source("poster") and source("photo"), "Attach an event poster and at least one geo-tagged photo.")
-        word = report_documents.build_word(programme, draft["fields"], report_documents.get(source("poster")[0]),
-                                           [report_documents.get(path) for path in source("photo")])
-        pdf = report_documents.to_pdf(word)
-        prefix = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}"
-        return {"word": report_documents.store(prefix + ".docx", word, report_documents.WORD),
-                "pdf": report_documents.store(prefix + ".pdf", pdf, report_documents.PDF)}
-    words, pdfs = source("word"), source("pdf")
-    require(words or pdfs, "Attach a Word or PDF report.")
-    if not pdfs:
-        content = report_documents.to_pdf(report_documents.get(words[0]))
+    pdf = next(iter(report_source(draft, assets, "pdf")), None)
+    if not pdf:
+        require(report_documents.converter_ready(),
+                "Prepare and download the Word draft, save it as PDF in Word, then attach that PDF here. "
+                "Automatic conversion has not been connected.", 503)
+    word = prepare_word_report(programme, draft, assets)
+    if not pdf:
+        require(word, "Attach a Word or PDF report.")
+        content = report_documents.to_pdf(report_documents.get(word))
         key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.pdf"
-        pdfs = [report_documents.store(key, content, report_documents.PDF)]
-    return {"pdf": pdfs[0], "word": words[0] if words else None}
+        pdf = report_documents.store(key, content, report_documents.PDF)
+    return {"pdf": pdf, "word": word}
 
 
 def programme_report_api(db, env, path, method, data, email, role, digest, now):
@@ -779,12 +788,20 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         db.execute("INSERT INTO report_assets VALUES(?,?,?,?,?,?)", (ident, programme_id, kind, stored, name, now))
         return {"id": ident, "name": name}
 
-    require(action in {"save", "generate", "publish"}, "Report action not found.", 404)
+    require(action in {"save", "generate", "prepareword", "publish"}, "Report action not found.", 404)
     expected = field(data, "revision", 64, False)
     require(expected == (draft["revision"] if draft else ""), "The draft changed. Reopen it and try again.", 409)
-    if action == "generate":
+    if action in {"generate", "prepareword"}:
         require(draft, "Save a draft first.")
-        outputs = generate_report(programme, draft, report_assets(db, programme_id, draft["assets"]))
+        assets = report_assets(db, programme_id, draft["assets"])
+        if action == "generate":
+            outputs = generate_report(programme, draft, assets)
+        else:
+            word = prepare_word_report(programme, draft, assets)
+            require(word, "Attach a Word report to prepare an editable copy.")
+            outputs = {**draft["outputs"], "word": word}
+            if draft.get("programme_version") != programme["version"]:
+                outputs.pop("pdf", None)
     lock_register(db)
     require_current_access(db, email, role, now, digest)
     current_programme = find(read_state(db)["files"], programme_id)
@@ -795,8 +812,14 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         candidate = report_draft(data)
         report_assets(db, programme_id, candidate["assets"])
         if not draft or any(candidate[key] != draft[key] for key in ("mode", "fields", "assets")):
+            if draft and candidate["mode"] == draft["mode"] and candidate["fields"] == draft["fields"]:
+                old_assets = {kind: ids for kind, ids in draft["assets"].items() if kind != "pdf"}
+                new_assets = {kind: ids for kind, ids in candidate["assets"].items() if kind != "pdf"}
+                if old_assets == new_assets and draft["outputs"].get("word"):
+                    candidate["outputs"]["word"] = draft["outputs"]["word"]
+                    candidate["programme_version"] = draft["programme_version"]
             draft = candidate
-    elif action == "generate":
+    elif action in {"generate", "prepareword"}:
         require(current_programme["version"] == programme["version"],
                 "Programme details changed. Generate the preview again.", 409)
         draft.update(outputs=outputs, revision=secrets.token_hex(16), programme_version=programme["version"])
