@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 from wsgiref.simple_server import make_server
 
 import report_documents
+import report_drive
 from report_template_pdf import supports_text, template_pdf
 
 ROOT = Path(__file__).resolve().parent
@@ -693,16 +694,20 @@ def report_assets(db, programme_id, ids):
     return result
 
 
-def report_view(db, programme_id, draft, published, role):
+def report_view(db, programme, draft, published, role):
     result = {"published": {"version": published["revision"], "time": published["published_at"],
                            "word": bool(published["outputs"].get("word"))} if published else None}
     if role == "admin":
         result.update(storageReady=report_documents.storage_ready(), converterReady=report_documents.converter_ready())
+        folder = report_drive.folder_id(programme.get("drive_url"))
+        sync = (published or {}).get("drive_uploads", {}).get(folder, {})
+        result["drive"] = {"folderLinked": bool(folder), "connected": report_drive.connected(),
+                           "uploaded": sync.get("uploaded", False), "error": sync.get("error", "")}
         for name, source in (("draft", draft), ("source", published)):
             if not source:
                 result[name] = None
                 continue
-            assets = report_assets(db, programme_id, source["assets"])
+            assets = report_assets(db, programme["id"], source["assets"])
             result[name] = {"revision": source["revision"], "mode": source["mode"],
                             "fields": source["fields"], "preview": bool(source["outputs"].get("pdf")),
                             "word": bool(source["outputs"].get("word")),
@@ -715,6 +720,61 @@ def save_report_version(db, programme_id, draft, published):
     db.execute("INSERT INTO programme_reports VALUES(?,?,?) ON CONFLICT(programme) DO UPDATE SET "
                "draft=excluded.draft,published=excluded.published",
                (programme_id, json.dumps(draft) if draft else None, json.dumps(published) if published else None))
+
+
+def sync_published_report(db, programme_id, revision, email, role, digest, now):
+    def current():
+        lock_register(db)
+        require_current_access(db, email, role, now, digest)
+        programme = find(read_state(db)["files"], programme_id)
+        require(not programme.get("deleted_at"), "Programme not found.", 404)
+        draft, published = report_versions(db, programme_id)
+        require(published and published["revision"] == revision, "The published report changed. Reopen it and try again.", 409)
+        return programme, draft, published
+
+    programme, draft, published = current()
+    folder = report_drive.folder_id(programme.get("drive_url"))
+    sync = published.get("drive_uploads", {}).get(folder, {})
+    if not folder or not report_drive.connected() or sync.get("uploaded"):
+        return report_view(db, programme, draft, published, role)
+    db.commit()
+
+    kinds = [kind for kind in ("pdf", "word") if published["outputs"].get(kind)]
+    try:
+        token = report_drive.access_token()
+        report_drive.check_folder(token, folder)
+        reserved = sync.get("ids") or report_drive.reserve_ids(token, kinds)
+        programme, draft, published = current()
+        require(report_drive.folder_id(programme.get("drive_url")) == folder,
+                "The linked Drive folder changed. Reopen the report and try again.", 409)
+        sync = published.setdefault("drive_uploads", {}).setdefault(folder, {})
+        if sync.get("uploaded"):
+            return report_view(db, programme, draft, published, role)
+        if "ids" not in sync:
+            sync["ids"] = reserved
+            save_report_version(db, programme_id, draft, published)
+        db.commit()
+        title = re.sub(r"[\x00-\x1f\x7f/\\]", "_", programme["name"])
+        for kind in kinds:
+            suffix, mime = ("pdf", report_documents.PDF) if kind == "pdf" else ("docx", report_documents.WORD)
+            name = f"{programme_id} - {title} - Report ({revision[:8]}).{suffix}"
+            report_drive.upload(token, folder, sync["ids"][kind], name, mime,
+                                report_documents.get(published["outputs"][kind]))
+    except Problem:
+        raise
+    except (report_drive.DriveError, report_documents.ReportError) as error:
+        failure = str(error) if isinstance(error, report_drive.DriveError) else error.message
+    except Exception as error:
+        failure = report_failure("upload the published report to Google Drive", error).message
+    else:
+        failure = ""
+
+    programme, draft, published = current()
+    sync = published.setdefault("drive_uploads", {}).setdefault(folder, {})
+    if not sync.get("uploaded"):
+        sync.update(uploaded=not failure, error=failure)
+        save_report_version(db, programme_id, draft, published)
+    return report_view(db, programme, draft, published, role)
 
 
 def report_draft(data):
@@ -792,7 +852,7 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
     require(not programme.get("deleted_at"), "Programme not found.", 404)
     draft, published = report_versions(db, programme_id)
     if method == "GET" and action is None:
-        return report_view(db, programme_id, draft, published, role)
+        return report_view(db, programme, draft, published, role)
     if method == "GET" and action in {"draft", "published", "download"}:
         require(action != "draft" and kind == "pdf" or role == "admin", "Admin access required.", 403)
         version = draft if action == "draft" else published
@@ -804,13 +864,16 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         return ReportFile(version["outputs"][kind], report_documents.PDF if kind == "pdf" else report_documents.WORD,
                           name, kind == "word" or action == "download" or parameters.get("download") == ["1"])
     require(method == "POST" and role == "admin", "Admin access required.", 403)
+    if action == "syncdrive" and kind is None:
+        return sync_published_report(db, programme_id, field(data, "revision", 64), email, role, digest, now)
     if action == "delete":
         require(kind in {"draft", "published"}, "Choose a report to delete.", 404)
         expected = field(data, "revision", 64)
         lock_register(db)
         require_current_access(db, email, role, now, digest)
         register = read_state(db)
-        require(not find(register["files"], programme_id).get("deleted_at"), "Programme not found.", 404)
+        programme = find(register["files"], programme_id)
+        require(not programme.get("deleted_at"), "Programme not found.", 404)
         draft, published = report_versions(db, programme_id)
         is_draft = kind == "draft"
         target = draft if is_draft else published
@@ -823,7 +886,7 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         register["activity"].append({"file": programme_id, "by": email, "time": now,
                                      "action": "Deleted report draft" if is_draft else "Deleted published report"})
         write_state(db, register)
-        return report_view(db, programme_id, draft, published, role)
+        return report_view(db, programme, draft, published, role)
     if action == "upload":
         require(kind in REPORT_TYPES, "Unsupported report attachment.", 400)
         require(report_documents.storage_ready(), "Connect private report storage first.", 503)
@@ -894,7 +957,10 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         register["activity"].append({"file": programme_id, "by": email, "action": "Published programme report", "time": now})
         write_state(db, register)
     save_report_version(db, programme_id, draft, published)
-    return report_view(db, programme_id, draft, published, role)
+    if action == "publish" and report_drive.connected() and report_drive.folder_id(current_programme.get("drive_url")):
+        db.commit()
+        return sync_published_report(db, programme_id, published["revision"], email, role, digest, now)
+    return report_view(db, current_programme, draft, published, role)
 
 
 class ReportFile:

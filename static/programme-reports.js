@@ -21,6 +21,8 @@ async function showProgrammeReport(programme) {
 function renderProgrammeReport(programme, report, panel) {
   const published = report.published;
   const draft = report.draft;
+  const drive = report.drive;
+  const canUpload = drive?.folderLinked && drive.connected && !drive.uploaded;
   panel.innerHTML = `
     <div class="panel report-summary">
       <h3>Published report</h3>
@@ -30,7 +32,13 @@ function renderProgrammeReport(programme, report, panel) {
           <a class="drive-link" href="${reportDocumentLink(programme,"published","pdf",published.version,true)}">Download PDF</a>
           ${admin() && published.word ? `<a class="drive-link" href="${reportDocumentLink(programme,"published","word",published.version,true)}">Download Word</a>` : ""}
           ${admin() ? '<button type="button" id="delete-published-report" class="danger">Delete published report</button>' : ""}
-        </div>` : "<p>No report has been published yet.</p>"}
+        </div>
+        ${admin() && drive ? `<p class="report-message">${escapeHTML(drive.uploaded ? "Uploaded to the linked Google Drive folder." :
+          !drive.folderLinked ? "Link a Google Drive folder in the programme to upload this report." :
+          !drive.connected ? "Connect the college Google Drive account to upload this report." :
+          drive.error || "This report is ready to upload to Google Drive.")}</p>
+          ${canUpload ? `<form id="sync-report-drive"><div class="error" role="alert"></div>
+            <button type="submit">${drive.error ? "Retry Drive upload" : "Upload to Drive"}</button></form>` : ""}` : ""}` : "<p>No report has been published yet.</p>"}
     </div>
     ${admin() ? `<div class="actions">
       ${draft ? '<button class="primary" id="resume-report">Continue private draft</button><button type="button" id="delete-report-draft" class="danger">Delete draft</button>' : `
@@ -42,6 +50,11 @@ function renderProgrammeReport(programme, report, panel) {
     ${!report.storageReady ? '<p class="report-message">Connect private report storage before uploading attachments.</p>' : ""}
     ${!report.converterReady ? '<p class="report-message">Uploaded Word files may need a matching PDF. Reports created from the IQAC template can be previewed directly.</p>' : ""}` : ""}`;
   if (!admin()) return;
+  if (published && canUpload) submit($("sync-report-drive"), async () => {
+    const result = await api(reportApi(programme,"syncdrive"),{revision:published.version});
+    if (panel.isConnected && dialog.open) renderProgrammeReport(programme,result,panel);
+    if (result.drive.uploaded) notice("Report uploaded to Google Drive.");
+  });
   if (published) $("delete-published-report").onclick = () => deleteProgrammeReport(programme, panel, "published", published.version);
   if (draft) $("delete-report-draft").onclick = () => deleteProgrammeReport(programme, panel, "draft", draft.revision);
   if (draft) $("resume-report").onclick = () => editProgrammeReport(programme,report,draft);
@@ -54,9 +67,8 @@ function renderProgrammeReport(programme, report, panel) {
 
 async function deleteProgrammeReport(programme, panel, scope, revision) {
   const isDraft = scope === "draft";
-  const label = isDraft ? "draft" : "published report";
   const confirmation = isDraft ? `Delete the private draft for ${programme.name}?` :
-    `Delete the published report for ${programme.name}? Faculty will lose access to it.`;
+    `Delete the published report for ${programme.name} from IQAC SIMS? Any copies in Google Drive will remain.`;
   if (!window.confirm(confirmation)) return;
   const errorBox = $("report-delete-error");
   const buttons = panel.querySelectorAll("button");
@@ -206,6 +218,7 @@ function editProgrammeReport(programme, report, draft) {
       <iframe class="report-pdf" title="Programme report PDF preview" src="${preview}"></iframe>
       <form id="publish-report-form">
         <label class="inline"><input type="checkbox" name="reviewed" required> I have reviewed this PDF and approve it for faculty.</label>
+        ${report.drive?.connected && report.drive.folderLinked ? "<p>Publishing also copies the approved report files to the linked Google Drive folder.</p>" : ""}
         <div class="error" role="alert"></div><button type="submit" class="primary">Approve &amp; publish</button>
       </form>`;
     submit($("publish-report-form"),async data => {

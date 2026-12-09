@@ -76,3 +76,17 @@ Open a programme and select **Manage report**. The admin can create from the sup
 - For local testing, set `IQAC_REPORT_LOCAL_DIR` to a writable directory outside the source tree and install LibreOffice so `soffice` is on the PATH. Production always uses private Blob storage.
 
 If the converter is unavailable, use **Prepare Word draft → Download Word draft**. In Word, save the reviewed copy as a PDF, then attach it under **Matching PDF report** in the same IQAC SIMS draft. Use **Prepare PDF preview → Approve & publish**. If you edit the Word file offline, use **Upload existing report** to attach the edited Word file and its matching PDF.
+
+### Google Drive copies
+
+Paste the Google Drive folder's share link into the programme's **Google Drive link** field. Once connected, publishing a report copies the approved PDF and any Word file to that folder. The site's published report remains available if Drive upload fails. In **Manage report**, admins can upload previously published reports or retry failed uploads. Faculty use the programme's existing folder link, and Google Drive controls access to the copies. Each published revision has its own filenames. Deleting a report in IQAC SIMS leaves its Drive copies in place.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable **Google Drive API** and create an OAuth **Web application** client. Add `https://developers.google.com/oauthplayground` as an authorized redirect URI. If available, set the consent audience to **Internal** for the college's Workspace organization. External apps in **Testing** receive Drive refresh tokens that expire after seven days.
+2. In [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/), open the gear menu, enable **Use your own OAuth credentials**, and enter the client ID and secret. Authorize `https://www.googleapis.com/auth/drive` using the college account that can add files to the linked folders. Exchange the authorization code for tokens and copy the **refresh token**.
+3. In Vercel, add the three Production environment variables below and redeploy. Use a college-managed account with access to the programme folders.
+
+   | Vercel variable | Value |
+   | --- | --- |
+   | `IQAC_DRIVE_CLIENT_ID` | Google OAuth client ID |
+   | `IQAC_DRIVE_CLIENT_SECRET` | Google OAuth client secret |
+   | `IQAC_DRIVE_REFRESH_TOKEN` | Refresh token from OAuth Playground |
