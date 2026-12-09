@@ -3,7 +3,7 @@ from datetime import date
 from io import BytesIO
 from xml.sax.saxutils import escape
 
-from report_documents import ROOT, validate_pdf
+from report_documents import ROOT, ReportError, validate_pdf
 
 
 def supports_text(programme, answers):
@@ -63,16 +63,21 @@ def template_pdf(programme, answers, poster, photos):
 
     def picture(content, limit_width, limit_height):
         stream = BytesIO(content)
-        with Image.open(stream) as image:
-            if image.getexif().get(274, 1) != 1:
-                oriented = ImageOps.exif_transpose(image)
-                stream = BytesIO()
-                oriented.save(stream, format="PNG")
-                w, h = oriented.size
-                stream.seek(0)
-            else:
+        try:
+            with Image.open(stream) as image:
                 w, h = image.size
-                stream.seek(0)
+                if image.getexif().get(274, 1) != 1:
+                    with ImageOps.exif_transpose(image) as oriented:
+                        w, h = oriented.size
+                        stream = BytesIO()
+                        # Retain the source format, including support for CMYK JPEGs.
+                        oriented.save(stream, format=image.format, quality=95)
+                        stream.seek(0)
+                else:
+                    image.load()
+                    stream.seek(0)
+        except (OSError, ValueError) as error:
+            raise ReportError(400, "An event image could not be opened. Export it as JPG or PNG and upload it again.") from error
         ratio = min(limit_width * mm / w, limit_height * mm / h)
         image = PDFImage(stream, width=w * ratio, height=h * ratio)
         image.hAlign = "CENTER"

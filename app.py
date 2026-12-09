@@ -8,7 +8,8 @@ import secrets
 import sqlite3
 import sys
 import time
-from contextlib import closing
+import traceback
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from getpass import getpass
 from http.cookies import SimpleCookie
@@ -656,6 +657,26 @@ REPORT_FIELDS = ("venue", "participants", "event_type", "objective_outcome", "re
 REPORT_TYPES = {"poster", "photo", "word", "pdf"}
 
 
+@contextmanager
+def report_step(label):
+    try:
+        yield
+    except (Problem, report_documents.ReportError):
+        raise
+    except Exception as error:
+        raise report_failure(label, error) from error
+
+
+def report_failure(label, error):
+    reference = secrets.token_hex(4)
+    # Log frame locations without request data, credentials or exception text.
+    frames = traceback.extract_tb(error.__traceback__)
+    locations = " > ".join(f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}" for frame in frames)
+    logging.getLogger(__name__).error("Programme report request failed [%s] during %s (%s): %s",
+                                      reference, label, type(error).__name__, locations)
+    return Problem(500, f"Could not {label}. Error reference: {reference}.")
+
+
 def report_versions(db, programme_id):
     row = db.execute("SELECT draft,published FROM programme_reports WHERE programme=?", (programme_id,)).fetchone()
     return tuple(json.loads(value) if value else None for value in row) if row else (None, None)
@@ -722,7 +743,8 @@ def report_source(draft, assets, kind):
 def template_images(draft, assets):
     posters, photos = (report_source(draft, assets, kind) for kind in ("poster", "photo"))
     require(posters and photos, "Attach an event poster and at least one geo-tagged photo.")
-    return report_documents.get(posters[0]), [report_documents.get(path) for path in photos]
+    with report_step("read the report attachments"):
+        return report_documents.get(posters[0]), [report_documents.get(path) for path in photos]
 
 
 def prepare_word_report(programme, draft, assets, images=None):
@@ -731,9 +753,11 @@ def prepare_word_report(programme, draft, assets, images=None):
     if draft.get("programme_version") == programme["version"] and draft["outputs"].get("word"):
         return draft["outputs"]["word"]
     poster, photos = images if images is not None else template_images(draft, assets)
-    word = report_documents.build_word(programme, draft["fields"], poster, photos)
+    with report_step("build the Word report"):
+        word = report_documents.build_word(programme, draft["fields"], poster, photos)
     key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.docx"
-    return report_documents.store(key, word, report_documents.WORD)
+    with report_step("save the Word report to private storage"):
+        return report_documents.store(key, word, report_documents.WORD)
 
 
 def generate_report(programme, draft, assets):
@@ -747,14 +771,17 @@ def generate_report(programme, draft, assets):
     if pdf:
         return {"pdf": pdf, "word": prepare_word_report(programme, draft, assets)}
     if images:
-        content = template_pdf(programme, draft["fields"], *images)
+        with report_step("render the PDF from the IQAC template"):
+            content = template_pdf(programme, draft["fields"], *images)
         word = prepare_word_report(programme, draft, assets, images)
     else:
         word = prepare_word_report(programme, draft, assets)
         require(word, "Attach a Word or PDF report.")
-        content = report_documents.to_pdf(report_documents.get(word))
+        with report_step("convert the Word report to PDF"):
+            content = report_documents.to_pdf(report_documents.get(word))
     key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.pdf"
-    return {"pdf": report_documents.store(key, content, report_documents.PDF), "word": word}
+    with report_step("save the PDF preview to private storage"):
+        return {"pdf": report_documents.store(key, content, report_documents.PDF), "word": word}
 
 
 def programme_report_api(db, env, path, method, data, email, role, digest, now):
@@ -793,7 +820,8 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         name = unquote(env.get("HTTP_X_REPORT_FILENAME", "attachment"))[:180]
         name = re.sub(r"[\x00-\x1f\x7f/\\]", "_", name)
         suffix = {"image/jpeg": ".jpg", "image/png": ".png", report_documents.WORD: ".docx", report_documents.PDF: ".pdf"}[mime]
-        stored = report_documents.store(f"programme-reports/{programme_id}/uploads/{ident}{suffix}", content, mime)
+        with report_step("upload the attachment to private storage"):
+            stored = report_documents.store(f"programme-reports/{programme_id}/uploads/{ident}{suffix}", content, mime)
         lock_register(db)
         require_current_access(db, email, role, now, digest)
         require(not find(read_state(db)["files"], programme_id).get("deleted_at"), "Programme not found.", 404)
@@ -1016,9 +1044,9 @@ def application(env, start_response):
     except Exception as error:
         if not path.startswith("/api/programme-report/"):
             raise
-        logging.getLogger(__name__).error("Programme report request failed (%s)", type(error).__name__)
-        status = 500
-        body = json.dumps({"error": "The programme report request could not finish. Reopen the draft before retrying."}).encode()
+        failure = report_failure("complete the programme report request", error)
+        status = failure.status
+        body = json.dumps({"error": failure.message}).encode()
     from http import HTTPStatus
     headers = [("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),

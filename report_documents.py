@@ -185,24 +185,40 @@ def append_text(cell, content):
 
 def append_images(cell, images, max_width, max_height):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.image.exceptions import UnrecognizedImageError
     from docx.shared import Mm
     from PIL import Image, ImageOps
 
     trim_placeholders(cell)
     for content in images:
         with Image.open(io.BytesIO(content)) as original:
-            oriented = ImageOps.exif_transpose(original)
-            width, height = oriented.size
+            rotation = original.getexif().get(274, 1)
+            width, height = original.size
+            if rotation in (5, 6, 7, 8):
+                width, height = height, width
             scale = min(max_width / width, max_height / height)
-            # Keep original bytes in private storage. Rotate an export copy only when needed.
-            source = io.BytesIO(content)
-            if original.getexif().get(274, 1) != 1:
-                source = io.BytesIO()
-                oriented.save(source, format=original.format, exif=oriented.getexif(), quality=95)
-                source.seek(0)
             paragraph = cell.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            paragraph.add_run().add_picture(source, width=Mm(width * scale), height=Mm(height * scale))
+            run = paragraph.add_run()
+            size = {"width": Mm(width * scale), "height": Mm(height * scale)}
+            if rotation == 1:
+                try:
+                    run.add_picture(io.BytesIO(content), **size)
+                    continue
+                except UnrecognizedImageError:
+                    # Word's image library recognizes fewer JPEG headers than Pillow.
+                    # Re-encode the copy embedded in Word and keep the uploaded original.
+                    pass
+            with ImageOps.exif_transpose(original) as oriented:
+                exif = oriented.getexif()
+                source = io.BytesIO()
+                if original.format == "JPEG" and oriented.mode not in {"L", "RGB"}:
+                    with oriented.convert("RGB") as compatible:
+                        compatible.save(source, format="JPEG", exif=exif, quality=95)
+                else:
+                    oriented.save(source, format=original.format, exif=exif, quality=95)
+                source.seek(0)
+                run.add_picture(source, **size)
 
 
 def build_word(programme, answers, poster, photos):
