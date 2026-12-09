@@ -38,7 +38,7 @@ function renderProgrammeReport(programme, report, panel) {
         ${published ? '<button id="revise-report">Start revision</button>' : ""}`}
     </div>
     ${!report.storageReady ? '<p class="report-message">Connect private report storage before uploading attachments.</p>' : ""}
-    ${!report.converterReady ? '<p class="report-message">Automatic PDF conversion is unavailable. You can download the Word draft and attach a PDF exported from Word.</p>' : ""}` : ""}`;
+    ${!report.converterReady ? '<p class="report-message">Uploaded Word files may need a matching PDF. Reports created from the IQAC template can be previewed directly.</p>' : ""}` : ""}`;
   if (!admin()) return;
   if (draft) $("resume-report").onclick = () => editProgrammeReport(programme,report,draft);
   else {
@@ -54,7 +54,7 @@ async function reportUpload(programme, kind, file) {
     method:"POST",headers:{"Content-Type":"application/octet-stream","X-Report-Filename":encodeURIComponent(file.name)},
     body:file
   });
-  const result = await response.json();
+  const result = await readApiResponse(response);
   if (!response.ok) throw new Error(result.error || "The attachment could not be uploaded.");
   return result;
 }

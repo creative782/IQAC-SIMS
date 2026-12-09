@@ -1,5 +1,6 @@
 """Build programme reports with the institution's Word template."""
 import io
+import logging
 import os
 import shutil
 import subprocess
@@ -232,28 +233,35 @@ def build_word(programme, answers, poster, photos):
 
 
 def render_in_vercel_sandbox(word):
-    from vercel.sandbox import NetworkPolicy
-    from vercel.sandbox.sync import SandboxError, create_sandbox
+    stage = "initialization"
 
     # Install from the managed Ubuntu image's signed package repositories
     # before passing any private report material into the sandbox.
     try:
+        from vercel.sandbox import NetworkPolicy
+        from vercel.sandbox.sync import create_sandbox
+
         with create_sandbox(image="vercel/sandbox/universal:latest", execution_time_limit=205) as box:
+            stage = "installation"
             box.run_command("apt-get", ["update"], sudo=True, check=True, kill_after=55, capture_output=True)
             box.run_command("apt-get", ["install", "-y", "--no-install-recommends", "libreoffice-writer",
                                        "fonts-liberation", "fonts-noto-core", "fonts-crosextra-carlito",
                                        "fonts-crosextra-caladea"],
                             sudo=True, env={"DEBIAN_FRONTEND": "noninteractive"}, check=True, kill_after=90,
                             capture_output=True)
+            stage = "network isolation"
             box.update_network_policy(NetworkPolicy(mode="deny-all", allow={}))
             box.run_command("mkdir", ["-p", "/tmp/iqac-report"], check=True, kill_after=5)
+            stage = "document transfer"
             box.fs.write_bytes("/tmp/iqac-report/report.docx", word, mode=0o600)
+            stage = "conversion"
             box.run_command("soffice", ["-env:UserInstallation=file:///tmp/iqac-report/profile", "--headless",
                                        "--convert-to", "pdf", "--outdir", "/tmp/iqac-report",
                                        "/tmp/iqac-report/report.docx"],
                             check=True, kill_after=48, capture_output=True)
             return box.fs.read_bytes("/tmp/iqac-report/report.pdf")
-    except (SandboxError, subprocess.SubprocessError, OSError, TimeoutError) as error:
+    except Exception as error:
+        logging.getLogger(__name__).error("Uploaded Word conversion failed during %s (%s)", stage, type(error).__name__)
         raise ReportError(502, "The Vercel converter could not finish. The draft is saved. Try Prepare PDF preview again, "
                                "or download the Word draft and attach a PDF exported from Word.") from error
 

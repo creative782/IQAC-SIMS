@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,6 +19,7 @@ from urllib.request import Request, urlopen
 from wsgiref.simple_server import make_server
 
 import report_documents
+from report_template_pdf import supports_text, template_pdf
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.getenv("IQAC_DB", ROOT / "data/iqac.sqlite3"))
@@ -717,32 +719,42 @@ def report_source(draft, assets, kind):
     return [assets[ident]["path"] for ident in draft["assets"].get(kind, [])]
 
 
-def prepare_word_report(programme, draft, assets):
+def template_images(draft, assets):
+    posters, photos = (report_source(draft, assets, kind) for kind in ("poster", "photo"))
+    require(posters and photos, "Attach an event poster and at least one geo-tagged photo.")
+    return report_documents.get(posters[0]), [report_documents.get(path) for path in photos]
+
+
+def prepare_word_report(programme, draft, assets, images=None):
     if draft["mode"] == "upload":
         return next(iter(report_source(draft, assets, "word")), None)
     if draft.get("programme_version") == programme["version"] and draft["outputs"].get("word"):
         return draft["outputs"]["word"]
-    posters, photos = (report_source(draft, assets, kind) for kind in ("poster", "photo"))
-    require(posters and photos, "Attach an event poster and at least one geo-tagged photo.")
-    word = report_documents.build_word(programme, draft["fields"], report_documents.get(posters[0]),
-                                       [report_documents.get(path) for path in photos])
+    poster, photos = images if images is not None else template_images(draft, assets)
+    word = report_documents.build_word(programme, draft["fields"], poster, photos)
     key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.docx"
     return report_documents.store(key, word, report_documents.WORD)
 
 
 def generate_report(programme, draft, assets):
     pdf = next(iter(report_source(draft, assets, "pdf")), None)
-    if not pdf:
+    from_template = draft["mode"] == "template" and supports_text(programme, draft["fields"])
+    if not pdf and not from_template:
         require(report_documents.converter_ready(),
                 "Prepare and download the Word draft, save it as PDF in Word, then attach that PDF here. "
-                "Automatic conversion has not been connected.", 503)
-    word = prepare_word_report(programme, draft, assets)
-    if not pdf:
+                "Automatic Word conversion is unavailable.", 503)
+    images = template_images(draft, assets) if not pdf and from_template else None
+    if pdf:
+        return {"pdf": pdf, "word": prepare_word_report(programme, draft, assets)}
+    if images:
+        content = template_pdf(programme, draft["fields"], *images)
+        word = prepare_word_report(programme, draft, assets, images)
+    else:
+        word = prepare_word_report(programme, draft, assets)
         require(word, "Attach a Word or PDF report.")
         content = report_documents.to_pdf(report_documents.get(word))
-        key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.pdf"
-        pdf = report_documents.store(key, content, report_documents.PDF)
-    return {"pdf": pdf, "word": word}
+    key = f"programme-reports/{programme['id']}/generated/{secrets.token_hex(16)}.pdf"
+    return {"pdf": report_documents.store(key, content, report_documents.PDF), "word": word}
 
 
 def programme_report_api(db, env, path, method, data, email, role, digest, now):
@@ -1001,6 +1013,12 @@ def application(env, start_response):
         if error.code:
             payload["code"] = error.code
         body = json.dumps(payload).encode()
+    except Exception as error:
+        if not path.startswith("/api/programme-report/"):
+            raise
+        logging.getLogger(__name__).error("Programme report request failed (%s)", type(error).__name__)
+        status = 500
+        body = json.dumps({"error": "The programme report request could not finish. Reopen the draft before retrying."}).encode()
     from http import HTTPStatus
     headers = [("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),

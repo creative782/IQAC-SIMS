@@ -40,11 +40,21 @@ const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="
 const navIcons = {"Faculty Accounts":"user",Programmes:"folder",Racks:"location",Requests:"request","My Requests":"request",Reports:"reports",Activity:"activity"};
 
 
+async function readApiResponse(response) {
+  try {
+    return await response.json();
+  } catch {
+    const message = response.status === 504 ? "The server took too long. Reopen the draft and try again." :
+      "The server could not finish your request. Try again.";
+    throw Object.assign(new Error(message), {status:response.status});
+  }
+}
+
 async function api(path, data) {
   const response = await fetch("/api/" + path, data === undefined ? {} : {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
   });
-  const payload = await response.json();
+  const payload = await readApiResponse(response);
   if (!response.ok) throw Object.assign(new Error(payload.error), {status:response.status,code:payload.code});
   return payload;
 }
