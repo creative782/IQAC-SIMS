@@ -35,7 +35,16 @@ def local_store():
 
 
 def storage_ready():
-    return bool(local_store() or os.getenv("BLOB_READ_WRITE_TOKEN"))
+    if local_store() or any(os.getenv(name, "").strip() for name in
+                            ("BLOB_READ_WRITE_TOKEN", "VERCEL_BLOB_READ_WRITE_TOKEN")):
+        return True
+    if not os.getenv("BLOB_STORE_ID", "").strip():
+        return False
+    from vercel.headers import get_headers
+
+    headers = get_headers() or {}
+    return bool(headers.get("x-vercel-oidc-token") or os.getenv("VERCEL_OIDC_TOKEN")
+                or os.getenv("VERCEL_OIDC_TOKEN_FILE"))
 
 
 def converter_ready():
