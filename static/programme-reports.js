@@ -29,22 +29,47 @@ function renderProgrammeReport(programme, report, panel) {
           <a class="drive-link" target="_blank" rel="noopener" href="${reportDocumentLink(programme,"published","pdf",published.version)}">View PDF</a>
           <a class="drive-link" href="${reportDocumentLink(programme,"published","pdf",published.version,true)}">Download PDF</a>
           ${admin() && published.word ? `<a class="drive-link" href="${reportDocumentLink(programme,"published","word",published.version,true)}">Download Word</a>` : ""}
+          ${admin() ? '<button type="button" id="delete-published-report" class="danger">Delete published report</button>' : ""}
         </div>` : "<p>No report has been published yet.</p>"}
     </div>
     ${admin() ? `<div class="actions">
-      ${draft ? '<button class="primary" id="resume-report">Continue private draft</button>' : `
+      ${draft ? '<button class="primary" id="resume-report">Continue private draft</button><button type="button" id="delete-report-draft" class="danger">Delete draft</button>' : `
         <button class="primary" id="template-report">Create from template</button>
         <button id="upload-report">Upload existing report</button>
         ${published ? '<button id="revise-report">Start revision</button>' : ""}`}
     </div>
+    <div id="report-delete-error" class="error" role="alert"></div>
     ${!report.storageReady ? '<p class="report-message">Connect private report storage before uploading attachments.</p>' : ""}
     ${!report.converterReady ? '<p class="report-message">Uploaded Word files may need a matching PDF. Reports created from the IQAC template can be previewed directly.</p>' : ""}` : ""}`;
   if (!admin()) return;
+  if (published) $("delete-published-report").onclick = () => deleteProgrammeReport(programme, panel, "published", published.version);
+  if (draft) $("delete-report-draft").onclick = () => deleteProgrammeReport(programme, panel, "draft", draft.revision);
   if (draft) $("resume-report").onclick = () => editProgrammeReport(programme,report,draft);
   else {
     $("template-report").onclick = () => editProgrammeReport(programme,report,{mode:"template"});
     $("upload-report").onclick = () => editProgrammeReport(programme,report,{mode:"upload"});
     if (published) $("revise-report").onclick = () => editProgrammeReport(programme,report,{...report.source,revision:"",preview:false,word:false});
+  }
+}
+
+async function deleteProgrammeReport(programme, panel, scope, revision) {
+  const isDraft = scope === "draft";
+  const label = isDraft ? "draft" : "published report";
+  const confirmation = isDraft ? `Delete the private draft for ${programme.name}?` :
+    `Delete the published report for ${programme.name}? Faculty will lose access to it.`;
+  if (!window.confirm(confirmation)) return;
+  const errorBox = $("report-delete-error");
+  const buttons = panel.querySelectorAll("button");
+  buttons.forEach(button => {button.disabled = true;});
+  errorBox.textContent = "";
+  try {
+    const report = await api(reportApi(programme,"delete/" + scope),{revision});
+    if (panel.isConnected && dialog.open) renderProgrammeReport(programme,report,panel);
+    notice(isDraft ? "Report draft deleted." : "Published report deleted.");
+  } catch (error) {
+    errorBox.textContent = error.message;
+  } finally {
+    buttons.forEach(button => {button.disabled = false;});
   }
 }
 

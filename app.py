@@ -804,6 +804,26 @@ def programme_report_api(db, env, path, method, data, email, role, digest, now):
         return ReportFile(version["outputs"][kind], report_documents.PDF if kind == "pdf" else report_documents.WORD,
                           name, kind == "word" or action == "download" or parameters.get("download") == ["1"])
     require(method == "POST" and role == "admin", "Admin access required.", 403)
+    if action == "delete":
+        require(kind in {"draft", "published"}, "Choose a report to delete.", 404)
+        expected = field(data, "revision", 64)
+        lock_register(db)
+        require_current_access(db, email, role, now, digest)
+        register = read_state(db)
+        require(not find(register["files"], programme_id).get("deleted_at"), "Programme not found.", 404)
+        draft, published = report_versions(db, programme_id)
+        is_draft = kind == "draft"
+        target = draft if is_draft else published
+        require(target and target["revision"] == expected, "The report changed. Reopen it and try again.", 409)
+        if is_draft:
+            draft = None
+        else:
+            published = None
+        save_report_version(db, programme_id, draft, published)
+        register["activity"].append({"file": programme_id, "by": email, "time": now,
+                                     "action": "Deleted report draft" if is_draft else "Deleted published report"})
+        write_state(db, register)
+        return report_view(db, programme_id, draft, published, role)
     if action == "upload":
         require(kind in REPORT_TYPES, "Unsupported report attachment.", 400)
         require(report_documents.storage_ready(), "Connect private report storage first.", 503)
