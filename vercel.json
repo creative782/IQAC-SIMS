@@ -3,7 +3,7 @@
   "functions": {
     "index.py": {
       "includeFiles": "{static/**,report_templates/**}",
-      "maxDuration": 120
+      "maxDuration": 240
     }
   },
   "crons": [

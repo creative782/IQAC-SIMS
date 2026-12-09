@@ -34,12 +34,7 @@ def local_store():
     return Path(path) if path and not os.getenv("VERCEL") else None
 
 
-def storage_ready():
-    if local_store() or any(os.getenv(name, "").strip() for name in
-                            ("BLOB_READ_WRITE_TOKEN", "VERCEL_BLOB_READ_WRITE_TOKEN")):
-        return True
-    if not os.getenv("BLOB_STORE_ID", "").strip():
-        return False
+def vercel_oidc_available():
     from vercel.headers import get_headers
 
     headers = get_headers() or {}
@@ -47,11 +42,20 @@ def storage_ready():
                 or os.getenv("VERCEL_OIDC_TOKEN_FILE"))
 
 
+def storage_ready():
+    if local_store() or any(os.getenv(name, "").strip() for name in
+                            ("BLOB_READ_WRITE_TOKEN", "VERCEL_BLOB_READ_WRITE_TOKEN")):
+        return True
+    return bool(os.getenv("BLOB_STORE_ID", "").strip()) and vercel_oidc_available()
+
+
 def converter_ready():
     endpoint = os.getenv("IQAC_REPORT_CONVERTER_URL")
     if endpoint:
         return bool(endpoint.startswith("https://") and os.getenv("IQAC_REPORT_CONVERTER_AUTH"))
-    return bool(not os.getenv("VERCEL") and shutil.which("soffice"))
+    if os.getenv("VERCEL"):
+        return vercel_oidc_available()
+    return bool(shutil.which("soffice"))
 
 
 def store(path, content, mime):
@@ -227,6 +231,33 @@ def build_word(programme, answers, poster, photos):
     return output.getvalue()
 
 
+def render_in_vercel_sandbox(word):
+    from vercel.sandbox import NetworkPolicy
+    from vercel.sandbox.sync import SandboxError, create_sandbox
+
+    # Install from the managed Ubuntu image's signed package repositories
+    # before passing any private report material into the sandbox.
+    try:
+        with create_sandbox(image="vercel/sandbox/universal:latest", execution_time_limit=205) as box:
+            box.run_command("apt-get", ["update"], sudo=True, check=True, kill_after=55, capture_output=True)
+            box.run_command("apt-get", ["install", "-y", "--no-install-recommends", "libreoffice-writer",
+                                       "fonts-liberation", "fonts-noto-core", "fonts-crosextra-carlito",
+                                       "fonts-crosextra-caladea"],
+                            sudo=True, env={"DEBIAN_FRONTEND": "noninteractive"}, check=True, kill_after=90,
+                            capture_output=True)
+            box.update_network_policy(NetworkPolicy(mode="deny-all", allow={}))
+            box.run_command("mkdir", ["-p", "/tmp/iqac-report"], check=True, kill_after=5)
+            box.fs.write_bytes("/tmp/iqac-report/report.docx", word, mode=0o600)
+            box.run_command("soffice", ["-env:UserInstallation=file:///tmp/iqac-report/profile", "--headless",
+                                       "--convert-to", "pdf", "--outdir", "/tmp/iqac-report",
+                                       "/tmp/iqac-report/report.docx"],
+                            check=True, kill_after=48, capture_output=True)
+            return box.fs.read_bytes("/tmp/iqac-report/report.pdf")
+    except (SandboxError, subprocess.SubprocessError, OSError, TimeoutError) as error:
+        raise ReportError(502, "The Vercel converter could not finish. The draft is saved. Try Prepare PDF preview again, "
+                               "or download the Word draft and attach a PDF exported from Word.") from error
+
+
 def to_pdf(word):
     endpoint = os.getenv("IQAC_REPORT_CONVERTER_URL")
     try:
@@ -243,7 +274,9 @@ def to_pdf(word):
             })
             with urlopen(request, timeout=65) as response:
                 content = response.read(MAX_PDF + 1)
-        elif converter_ready():
+        elif os.getenv("VERCEL") and vercel_oidc_available():
+            content = render_in_vercel_sandbox(word)
+        elif not os.getenv("VERCEL") and shutil.which("soffice"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "report.docx"
