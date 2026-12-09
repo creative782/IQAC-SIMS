@@ -78,8 +78,9 @@ def template_pdf(programme, answers, poster, photos):
         image.hAlign = "CENTER"
         return image
 
-    def box(rows, widths=None):
-        return Table(rows, colWidths=widths or [printable], style=grid, splitByRow=1, splitInRow=1)
+    def box(rows, widths=None, split_in_row=True):
+        return Table(rows, colWidths=widths or [printable], style=grid,
+                     splitByRow=1, splitInRow=int(split_in_row))
 
     story = [
         box([[Paragraph("<b>Title of the Event:</b> " + escape(programme["name"]), title)]]),
@@ -88,13 +89,15 @@ def template_pdf(programme, answers, poster, photos):
               named("Number of Participants:", answers.get("participants", "")),
               named("Type:", answers.get("event_type", ""))]],
             [printable * share for share in (0.16, 0.34, 0.25, 0.25)]),
-        box([[[named("Poster of the Event:"), Spacer(1, 5), picture(poster, 148, 173)]]])
+        box([[[named("Poster of the Event:"), Spacer(1, 5), picture(poster, 148, 173)]]],
+            split_in_row=False)
     ]
     for label, key in (("Objective & Expected Outcome:", "objective_outcome"),
                        ("Profile of the Resource Person:", "resource_profile"),
                        ("Brief Summary of the Event:", "summary")):
         value = answers.get(key, "")
-        story.append(box([[[named(label), para(value) if value else Spacer(1, 18)]]]))
+        contents = named(label, value) if value else [named(label), Spacer(1, 18)]
+        story.append(box([[contents]]))
 
     photo_rows = []
     for index, photo in enumerate(photos):
@@ -102,7 +105,7 @@ def template_pdf(programme, answers, poster, photos):
         if index == 0:
             contents[:0] = [named("Geo-tagged photographs:"), Spacer(1, 5)]
         photo_rows.append([contents])
-    story.append(box(photo_rows))
+    story.append(box(photo_rows, split_in_row=False))
     signatures = Table([[[Spacer(1, 12), para("Signature of the Coordinator:")],
                          [Spacer(1, 12), para("Signature of the Director:")]]],
                        colWidths=[printable / 2] * 2,
